@@ -1,0 +1,345 @@
+"""Linking 8-Ks to meetings, matching their results to items, and writing them.
+
+Spec §6.5 and its update of 2026-11-28. An 8-K belongs to the stored meeting
+on the date it states. Items match by number and part; nominees by name, with
+middle names, initials, and suffixes ignored. Anything that doesn't line up
+is a problem, and a problem sends the 8-K to review.
+"""
+
+import re
+import string
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from typing import Any, cast
+
+import psycopg
+
+from openboardroom.reconcile.outcome import Counts, Kind, Standard, compute
+
+# A stored meeting this soon before an 8-K makes a results read worth a call.
+RECENT_DAYS = 60
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
+
+
+@dataclass(frozen=True)
+class EightK:
+    """A fetched 8-K waiting for its results read.
+
+    Attributes:
+        filing_id: The 8-K.
+        accession: Its accession number.
+        company_id: The company.
+        has_recent_meeting: Whether the company has a stored meeting in the
+            ``RECENT_DAYS`` before the 8-K; without one it is set aside
+            without a call.
+    """
+
+    filing_id: int
+    accession: str
+    company_id: int
+    has_recent_meeting: bool
+
+
+@dataclass(frozen=True)
+class StoredItem:
+    """A ballot item as matching sees it."""
+
+    id: int
+    number: str
+    title: str | None
+    category: str | None
+    status: str
+    standard: Standard
+    nominees: list[tuple[int, str]] = field(default_factory=lambda: [])
+
+
+@dataclass(frozen=True)
+class MeetingItems:
+    """A meeting's items, with what outcomes need."""
+
+    meeting_id: int
+    shares_outstanding: int | None
+    items: list[StoredItem]
+
+
+@dataclass(frozen=True)
+class ResultRow:
+    """One ``vote_results`` row to write."""
+
+    ballot_item_id: int
+    nominee_id: int | None
+    counts: Counts
+    outcome: str | None
+    computed_outcome: str | None
+    outcome_quote: str | None
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    """What matching a results read found.
+
+    Attributes:
+        problems: Each mismatch; any sends the 8-K to review.
+        rows: The rows that matched, ready to write.
+    """
+
+    problems: list[str]
+    rows: list[ResultRow]
+
+
+def pending_8ks(
+    conn: psycopg.Connection, limit: int | None = None, accession: str | None = None
+) -> list[EightK]:
+    """Fetched 8-Ks with no results read waiting on a batch, in id order.
+
+    Args:
+        conn: Database connection.
+        limit: At most this many; all when None.
+        accession: Only this filing, when given.
+
+    Returns:
+        The 8-Ks.
+    """
+    rows = conn.execute(
+        """
+        select f.id, f.accession, f.company_id, exists (
+            select 1 from meetings m
+            where m.company_id = f.company_id
+              and m.meeting_date between f.filed_at::date - %(days)s and f.filed_at::date
+        )
+        from filings f
+        where f.form = '8-K' and f.stage = 'fetched'
+          and (%(accession)s::text is null or f.accession = %(accession)s)
+          and not exists (
+              select 1 from extraction_runs r where r.filing_id = f.id and r.status = 'submitted'
+          )
+        order by f.id
+        limit %(limit)s
+        """,
+        {"days": RECENT_DAYS, "accession": accession, "limit": limit},
+    ).fetchall()
+    return [EightK(*row) for row in rows]
+
+
+def latest_meeting_before(conn: psycopg.Connection, company_id: int, day: date) -> int | None:
+    """The company's most recent stored meeting on or before ``day``.
+
+    Args:
+        conn: Database connection.
+        company_id: The company.
+        day: The 8-K's filing date.
+
+    Returns:
+        The meeting id, or None.
+    """
+    row = conn.execute(
+        "select id from meetings where company_id = %s and meeting_date <= %s "
+        "order by meeting_date desc, id desc limit 1",
+        (company_id, day),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def meeting_for(conn: psycopg.Connection, company_id: int, day: date) -> int | None:
+    """The company's stored meeting on exactly ``day``, the date the 8-K states.
+
+    Args:
+        conn: Database connection.
+        company_id: The company.
+        day: The meeting date the 8-K states.
+
+    Returns:
+        The meeting id, or None.
+    """
+    row = conn.execute(
+        "select id from meetings where company_id = %s and meeting_date = %s "
+        "order by id desc limit 1",
+        (company_id, day),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def items_for(conn: psycopg.Connection, meeting_id: int) -> MeetingItems:
+    """A meeting's items, standards, and nominees, in ballot order.
+
+    Args:
+        conn: Database connection.
+        meeting_id: The meeting.
+
+    Returns:
+        The items and the meeting's share count.
+    """
+    meeting = conn.execute(
+        "select shares_outstanding from meetings where id = %s", (meeting_id,)
+    ).fetchone()
+    rows = conn.execute(
+        """
+        select bi.id, bi.number, bi.title, bi.category, bi.status, bi.vote_base,
+               bi.vote_threshold_pct, bi.abstentions_count_against,
+               array(select n.id from nominees n where n.ballot_item_id = bi.id
+                     order by n.position),
+               array(select n.name from nominees n where n.ballot_item_id = bi.id
+                     order by n.position)
+        from ballot_items bi where bi.meeting_id = %s order by bi.id
+        """,
+        (meeting_id,),
+    ).fetchall()
+    items = [
+        StoredItem(
+            row[0], row[1], row[2], row[3], row[4],
+            Standard(row[5], cast(Decimal | None, row[6]), row[7]),
+            list(zip(row[8], row[9], strict=True)),
+        )
+        for row in rows
+    ]  # fmt: skip
+    return MeetingItems(meeting_id, meeting[0] if meeting else None, items)
+
+
+def prompt_items(meeting: MeetingItems) -> list[dict[str, object]]:
+    """The items as the results prompt shows them: number, title, category, nominees.
+
+    Args:
+        meeting: The meeting's items.
+
+    Returns:
+        One object per item.
+    """
+    return [
+        {"number": i.number, "title": i.title, "category": i.category,
+         "nominees": [name for _, name in i.nominees]}
+        for i in meeting.items
+    ]  # fmt: skip
+
+
+def name_key(name: str) -> tuple[str, str]:
+    """A nominee's first and last name, lowercased, without punctuation or suffixes.
+
+    Args:
+        name: The name as printed.
+
+    Returns:
+        ``(first, last)``; middle names and initials are dropped.
+    """
+    cleaned = name.lower().translate(str.maketrans("", "", string.punctuation + "“”’"))
+    tokens = [t for t in re.split(r"\s+", cleaned) if t and t not in _SUFFIXES]
+    if not tokens:
+        return ("", "")
+    return (tokens[0], tokens[-1])
+
+
+def _kind(item: StoredItem) -> Kind:
+    return "frequency" if item.category == "say_on_pay_frequency" else "item"
+
+
+def _row(
+    item_id: int,
+    nominee_id: int | None,
+    entry: dict[str, Any],
+    standard: Standard,
+    shares: int | None,
+    kind: Kind,
+    problems: list[str],
+    label: str,
+) -> ResultRow:
+    counts = Counts.from_read(entry["counts"])
+    stated = entry["stated_outcome"]
+    computed = None if stated == "not_presented" else compute(standard, counts, shares, kind=kind)
+    if stated and computed and stated != computed:
+        problems.append(f"{label}: the 8-K says {stated}, the counts give {computed}")
+    return ResultRow(item_id, nominee_id, counts, stated, computed, entry["outcome_quote"] or None)
+
+
+def _nominee_rows(
+    item: StoredItem, entry: dict[str, Any], shares: int | None, problems: list[str]
+) -> list[ResultRow]:
+    label = f"item {item.number}"
+    stored = {name_key(name): (nominee_id, name) for nominee_id, name in item.nominees}
+    rows: list[ResultRow] = []
+    seen: set[tuple[str, str]] = set()
+    for nominee in entry["nominees"]:
+        key = name_key(nominee["name"])
+        if key not in stored:
+            problems.append(f"{label}: nominee {nominee['name']} isn't one we stored")
+            continue
+        seen.add(key)
+        rows.append(
+            _row(item.id, stored[key][0], nominee, item.standard, shares, "nominee", problems,
+                 f"{label}, {nominee['name']}")
+        )  # fmt: skip
+    for key, (_, name) in stored.items():
+        if key not in seen:
+            problems.append(f"{label}: stored nominee {name} has no result")
+    return rows
+
+
+def match(read: dict[str, Any], meeting: MeetingItems) -> MatchResult:
+    """Match a checked results read to the meeting's stored items.
+
+    Args:
+        read: The model's output, already passed by ``results.problems``.
+        meeting: The meeting's stored items.
+
+    Returns:
+        Every mismatch, and the rows that matched.
+    """
+    ours = {item.number: item for item in meeting.items}
+    problems: list[str] = []
+    rows: list[ResultRow] = []
+    seen: set[str] = set()
+    for entry in read["items"]:
+        key = f"{entry['number']}{entry['part']}"
+        item = ours.get(key)
+        if item is None:
+            problems.append(f"item {key} isn't on the ballot we stored")
+            continue
+        seen.add(key)
+        shares = meeting.shares_outstanding
+        rows.append(
+            _row(item.id, None, entry, item.standard, shares, _kind(item), problems,
+                 f"item {key}")
+        )  # fmt: skip
+        if item.nominees or entry["nominees"]:
+            rows += _nominee_rows(item, entry, shares, problems)
+    for item in meeting.items:
+        if item.number not in seen and item.status == "active":
+            problems.append(f"item {item.number} has no result in the 8-K")
+    return MatchResult(problems, rows)
+
+
+def write_results(
+    conn: psycopg.Connection, filing_id: int, run_id: int | None, rows: list[ResultRow]
+) -> int:
+    """Insert result rows, keeping any row already stored (published ones included).
+
+    Args:
+        conn: Database connection, inside the caller's transaction.
+        filing_id: The 8-K the results come from.
+        run_id: The reconcile run that read them, if any.
+        rows: Rows from ``match``.
+
+    Returns:
+        How many rows were inserted.
+    """
+    inserted = 0
+    for row in rows:
+        c = row.counts
+        cursor = conn.execute(
+            """
+            insert into vote_results (
+                ballot_item_id, nominee_id, votes_for, votes_against, abstentions,
+                votes_withheld, broker_non_votes, votes_one_year, votes_two_years,
+                votes_three_years, outcome, computed_outcome, outcome_quote,
+                source_filing_id, extraction_run_id
+            )
+            values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            on conflict (ballot_item_id, nominee_id) do nothing
+            """,
+            (
+                row.ballot_item_id, row.nominee_id, c.votes_for, c.against, c.abstain,
+                c.withheld, c.broker_non_votes, c.one_year, c.two_years, c.three_years,
+                row.outcome, row.computed_outcome, row.outcome_quote, filing_id, run_id,
+            ),
+        )  # fmt: skip
+        inserted += cursor.rowcount
+    return inserted

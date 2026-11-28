@@ -127,3 +127,22 @@ def add_supplement(
     ).fetchone()
     assert row is not None
     return row[0]
+
+
+def add_8k(
+    conn: psycopg.Connection,
+    accession: str,
+    filed_at: str,
+    *,
+    cik: str = "0000320193",
+    stage: str = "fetched",
+) -> int:
+    """Insert an 8-K for the company with ``cik`` (which must exist); return its id."""
+    row = conn.execute(
+        "insert into filings (accession, company_id, cik, form, filed_at, source_url, stage) "
+        "select %s, id, cik, '8-K', %s, 'https://www.sec.gov/Archives/r.htm', %s "
+        "from companies where cik = %s returning id",
+        (accession, filed_at, stage, cik),
+    ).fetchone()
+    assert row is not None
+    return row[0]
