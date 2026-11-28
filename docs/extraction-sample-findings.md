@@ -290,3 +290,14 @@ The three earlier keyword hits checked: BAC and AMZN mention "withdraw" only in 
 - **UPS:** no changes; its corrected standard was already stored.
 
 v2 costs more per supplement than v1 (about 4.7 cents here, against 2.4), because it sends each item's current values and writes whole corrected values.
+
+## Reconciliation (Plan 4, 2026-11-28)
+
+`obr reconcile` reads each 8-K's Item 5.07 results and matches them to the stored items (spec §6.5, update 2026-11-28). The survey before the plan found, across the 107 fetched 8-Ks for 98 companies: 11 report withheld votes (plurality director elections), 6 a say-on-pay frequency vote, 7 a special meeting, 2 an item not presented, and 1 an amended 8-K. 12 have no stored meeting before them.
+
+**Coverage gap: merger special meetings.** NextEra's 8-K for its 2026-09-03 special meeting reports a merger vote, but that meeting's proxy is a DEFM14A, which discovery doesn't collect. The 8-K links to no stored meeting and is set aside as `out_of_scope`. Every merger or other DEFM14A meeting has the same gap until discovery takes that form **(verify the count in the live run)**.
+
+### First live run
+
+To record after the run (Apple, JPM, Berkshire, Alphabet, Exxon direct, then a batch for the rest, then `--report --season 2026`).
+
