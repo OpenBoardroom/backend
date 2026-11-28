@@ -30,6 +30,7 @@ class EightK:
         filing_id: The 8-K.
         accession: Its accession number.
         company_id: The company.
+        filed_at: The 8-K's filing date.
         has_recent_meeting: Whether the company has a stored meeting in the
             ``RECENT_DAYS`` before the 8-K; without one it is set aside
             without a call.
@@ -38,6 +39,7 @@ class EightK:
     filing_id: int
     accession: str
     company_id: int
+    filed_at: date
     has_recent_meeting: bool
 
 
@@ -89,7 +91,11 @@ class MatchResult:
 
 
 def pending_8ks(
-    conn: psycopg.Connection, limit: int | None = None, accession: str | None = None
+    conn: psycopg.Connection,
+    limit: int | None = None,
+    accession: str | None = None,
+    *,
+    include_submitted: bool = False,
 ) -> list[EightK]:
     """Fetched 8-Ks with no results read waiting on a batch, in id order.
 
@@ -97,13 +103,14 @@ def pending_8ks(
         conn: Database connection.
         limit: At most this many; all when None.
         accession: Only this filing, when given.
+        include_submitted: Also 8-Ks waiting on a batch (collect finds them again).
 
     Returns:
         The 8-Ks.
     """
     rows = conn.execute(
         """
-        select f.id, f.accession, f.company_id, exists (
+        select f.id, f.accession, f.company_id, f.filed_at::date, exists (
             select 1 from meetings m
             where m.company_id = f.company_id
               and m.meeting_date between f.filed_at::date - %(days)s and f.filed_at::date
@@ -111,13 +118,18 @@ def pending_8ks(
         from filings f
         where f.form = '8-K' and f.stage = 'fetched'
           and (%(accession)s::text is null or f.accession = %(accession)s)
-          and not exists (
+          and (%(submitted)s or not exists (
               select 1 from extraction_runs r where r.filing_id = f.id and r.status = 'submitted'
-          )
+          ))
         order by f.id
         limit %(limit)s
         """,
-        {"days": RECENT_DAYS, "accession": accession, "limit": limit},
+        {
+            "days": RECENT_DAYS,
+            "accession": accession,
+            "limit": limit,
+            "submitted": include_submitted,
+        },  # fmt: skip
     ).fetchall()
     return [EightK(*row) for row in rows]
 

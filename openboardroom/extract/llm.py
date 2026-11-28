@@ -27,6 +27,9 @@ from anthropic.types.shared import ErrorResponse
 from openboardroom.extract.regex import Candidate
 from openboardroom.extract.spec import (
     output_schema,
+    results_prompt,
+    results_schema,
+    results_user_message,
     supplement_prompt,
     supplement_schema,
     supplement_user_message,
@@ -282,6 +285,32 @@ def supplement_request_params(
         "output_config": {
             "effort": settings.effort,
             "format": {"type": "json_schema", "schema": supplement_schema()},
+        },
+    }
+
+
+def results_request_params(
+    settings: LlmSettings, text: str, items: list[dict[str, object]]
+) -> dict[str, object]:
+    """Build the Messages API parameters for reading one 8-K's Item 5.07 results.
+
+    Args:
+        settings: Model settings.
+        text: Plain text of the 8-K.
+        items: The meeting's stored items, with their nominees.
+
+    Returns:
+        Parameters shaped like ``request_params``, for direct and batch calls.
+    """
+    return {
+        "model": settings.model,
+        "max_tokens": settings.max_tokens,
+        "system": results_prompt(),
+        "messages": [{"role": "user", "content": results_user_message(text, items)}],
+        "thinking": {"type": "adaptive"},
+        "output_config": {
+            "effort": settings.effort,
+            "format": {"type": "json_schema", "schema": results_schema()},
         },
     }
 
