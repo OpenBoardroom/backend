@@ -303,6 +303,19 @@ def run_supplement(
     return _stream(client, supplement_request_params(settings, text, items))
 
 
+def run_params(client: anthropic.Anthropic, params: dict[str, object]) -> Outcome:
+    """Make one streamed call with prepared parameters and the refusal fallback.
+
+    Args:
+        client: An Anthropic client.
+        params: Request parameters, as a ``*_request_params`` function builds them.
+
+    Returns:
+        The outcome, as from ``run_direct``.
+    """
+    return _stream(client, params)
+
+
 def _stream(client: anthropic.Anthropic, request: dict[str, object]) -> Outcome:
     params = cast(Any, request)
     request_id: str | None = None

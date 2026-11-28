@@ -1,24 +1,18 @@
 """Supplements stage: read each fetched DEFA14A for ballot changes (spec §6.3 item 3, §7.1).
 
 Withdrawals and recommendation changes apply at once when their quote
-verifies; other changes wait for a reviewer as pending changes. Direct mode
-calls the model one supplement at a time; ``submit`` sends them as one message
-batch and ``collect`` applies ended batches, retrying a failed or refused
-result once directly, as the extract stage does.
+verifies; other changes wait for a reviewer as pending changes. The direct,
+submit, and collect loop is shared with other LLM stages (``llm_stage``).
 """
 
 import argparse
 import sys
-from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from itertools import groupby
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import anthropic
-import httpx2
 import psycopg
 
 from openboardroom.companies import SubParsers
@@ -31,24 +25,11 @@ from openboardroom.config import (
 from openboardroom.extract import store
 from openboardroom.extract import supplement as supp
 from openboardroom.extract.checks import CheckResult
-from openboardroom.extract.llm import (
-    BatchResult,
-    LlmSettings,
-    Outcome,
-    batch_outcomes,
-    batch_status,
-    run_supplement,
-    submit_requests,
-    supplement_request_params,
-)
+from openboardroom.extract.llm import LlmSettings, supplement_request_params
 from openboardroom.extract.spec import SUPPLEMENT_PROMPT_VERSION
 from openboardroom.extract.supplement import Supplement
-
-Mode = Literal["direct", "submit", "collect"]
-_API_ERRORS = (anthropic.APIError, httpx2.HTTPError)
-_KIND = "supplement"
-# As for proxies: two billed failures at the current version need a person.
-_MAX_BILLED_FAILURES = 2
+from openboardroom.pipeline import llm_stage
+from openboardroom.pipeline.llm_stage import Mode, SetAside, Tally
 
 
 @dataclass(frozen=True)
@@ -79,54 +60,6 @@ class SupplementResult:
     errors: list[str] = field(default_factory=lambda: [])
 
 
-class _Tally:
-    def __init__(self) -> None:
-        self.counts: Counter[str] = Counter()
-        self.errors: list[str] = []
-
-    def add(self, result: str, accession: str, detail: str | None = None) -> None:
-        self.counts[result] += 1
-        if detail is not None:
-            self.errors.append(f"{accession}: {detail}")
-
-    def result(self) -> SupplementResult:
-        names = ("checked", "in_review", "out_of_scope", "failed", "submitted", "waiting",
-                 "applied", "pending")  # fmt: skip
-        return SupplementResult(**{n: self.counts[n] for n in names}, errors=self.errors)
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _text(text_dir: Path, accession: str) -> str | None:
-    path = text_dir / f"{accession}.txt"
-    return path.read_text(encoding="utf-8") if path.is_file() else None
-
-
-def _capped(conn: psycopg.Connection, filing_id: int) -> bool:
-    row = conn.execute(
-        "select count(*) from extraction_runs where filing_id = %s and kind = %s "
-        "and status = 'failed' and input_tokens is not null and prompt_version = %s",
-        (filing_id, _KIND, SUPPLEMENT_PROMPT_VERSION),
-    ).fetchone()
-    return bool(row and row[0] >= _MAX_BILLED_FAILURES)
-
-
-def _record(
-    conn: psycopg.Connection,
-    filing_id: int,
-    settings: LlmSettings,
-    outcome: Outcome | None,
-    started: datetime,
-    batch_id: str | None = None,
-) -> int:
-    return store.insert_llm_run(
-        conn, filing_id, settings, outcome, started, batch_id, kind=_KIND,
-        prompt_version=SUPPLEMENT_PROMPT_VERSION, schema_version=SUPPLEMENT_PROMPT_VERSION,
-    )  # fmt: skip
-
-
 def _checks(found: list[str]) -> list[CheckResult]:
     """Sort a supplement's problems into the schema, quotes, and consistency checks."""
     groups: dict[str, list[str]] = {"schema": [], "quotes": [], "consistency": []}
@@ -145,186 +78,50 @@ def _checks(found: list[str]) -> list[CheckResult]:
     ]
 
 
+def _prepare(
+    conn: psycopg.Connection, supplement: Supplement
+) -> list[dict[str, object]] | SetAside:
+    if supplement.meeting_id is None:
+        return SetAside()
+    return supp.meeting_items(conn, supplement.meeting_id)
+
+
+def _params(settings: LlmSettings, text: str, items: list[dict[str, object]]) -> dict[str, object]:
+    return supplement_request_params(settings, text, items)
+
+
 def _apply(
     conn: psycopg.Connection,
     supplement: Supplement,
+    items: list[dict[str, object]],
     text: str,
-    outcome: Outcome,
-    finish: Callable[[Outcome], int],
-    tally: _Tally,
+    output: dict[str, Any],
+    run_id: int,
+    tally: Tally,
 ) -> None:
-    """Record one supplement's outcome and act on it, in one transaction."""
-    assert supplement.meeting_id is not None
-    with conn.transaction():
-        run_id = finish(outcome)
-        if outcome.status == "failed":
-            tally.add("failed", supplement.accession, outcome.detail)
-            return
-        if outcome.status == "refused":
-            # Record why, so review shows the reason (no other check ran).
-            store.insert_check_results(
-                conn, run_id, [CheckResult("consistency", False, outcome.detail or "refused")]
-            )
-            store.set_stage(conn, supplement.filing_id, "in_review")
-            tally.add("in_review", supplement.accession)
-            return
-        items = supp.meeting_items(conn, supplement.meeting_id)
-        found = supp.problems(outcome.output, text, items)
-        if found:
-            store.insert_check_results(conn, run_id, _checks(found))
-            store.set_stage(conn, supplement.filing_id, "in_review")
-            tally.add("in_review", supplement.accession)
-            return
-        changes = cast(dict[str, Any], outcome.output)["changes"]
-        counts = supp.write_changes(conn, supplement, run_id, changes, _now())
-        store.set_stage(conn, supplement.filing_id, "checked")
-        tally.counts["applied"] += counts.applied
-        tally.counts["pending"] += counts.pending
-        tally.add("checked", supplement.accession)
-
-
-def _ready(
-    conn: psycopg.Connection,
-    text_dir: Path,
-    tally: _Tally,
-    limit: int | None,
-    accession: str | None,
-) -> list[tuple[Supplement, str]]:
-    """Linked supplements with text, after setting unlinked ones out of scope."""
-    ready: list[tuple[Supplement, str]] = []
-    for supplement in supp.pending_supplements(conn, None, accession):
-        if limit is not None and len(ready) >= limit:
-            break
-        if _capped(conn, supplement.filing_id):
-            tally.errors.append(
-                f"{supplement.accession}: skipped: {_MAX_BILLED_FAILURES} billed failed "
-                f"supplement runs at prompt version {SUPPLEMENT_PROMPT_VERSION}; needs a person"
-            )
-            continue
-        if supplement.meeting_id is None:
-            with conn.transaction():
-                store.set_stage(conn, supplement.filing_id, "out_of_scope")
-            tally.add("out_of_scope", supplement.accession)
-            continue
-        text = _text(text_dir, supplement.accession)
-        if text is None:
-            tally.add("failed", supplement.accession, "text file missing")
-            continue
-        ready.append((supplement, text))
-    return ready
-
-
-def _direct(
-    conn: psycopg.Connection,
-    client: anthropic.Anthropic,
-    settings: LlmSettings,
-    supplement: Supplement,
-    text: str,
-    tally: _Tally,
-) -> None:
-    assert supplement.meeting_id is not None
-    items = supp.meeting_items(conn, supplement.meeting_id)
-    started = _now()
-    outcome = run_supplement(client, settings, text, items)
-
-    def record(result: Outcome) -> int:
-        return _record(conn, supplement.filing_id, settings, result, started)
-
-    _apply(conn, supplement, text, outcome, record, tally)
-
-
-def _submit(
-    conn: psycopg.Connection,
-    client: anthropic.Anthropic,
-    settings: LlmSettings,
-    ready: list[tuple[Supplement, str]],
-    tally: _Tally,
-) -> None:
-    if not ready:
+    found = supp.problems(output, text, items)
+    if found:
+        store.insert_check_results(conn, run_id, _checks(found))
+        store.set_stage(conn, supplement.filing_id, "in_review")
+        tally.add("in_review", supplement.accession)
         return
-    requests = [
-        (
-            s.accession,
-            supplement_request_params(
-                settings, text, supp.meeting_items(conn, cast(int, s.meeting_id))
-            ),
-        )
-        for s, text in ready
-    ]
-    started = _now()
-    try:
-        batch_id = submit_requests(client, requests)
-    except _API_ERRORS as error:
-        tally.counts["failed"] += len(requests)
-        tally.errors.append(f"batch submit failed: {type(error).__name__}")
-        return
-    with conn.transaction():
-        for supplement, _ in ready:
-            _record(conn, supplement.filing_id, settings, None, started, batch_id)
-    tally.counts["submitted"] += len(ready)
+    counts = supp.write_changes(conn, supplement, run_id, output["changes"], datetime.now(UTC))
+    store.set_stage(conn, supplement.filing_id, "checked")
+    tally.counts["applied"] += counts.applied
+    tally.counts["pending"] += counts.pending
+    tally.add("checked", supplement.accession)
 
 
-def _collect_one(
-    conn: psycopg.Connection,
-    client: anthropic.Anthropic,
-    settings: LlmSettings,
-    text_dir: Path,
-    run: store.SubmittedRun,
-    result: BatchResult,
-    tally: _Tally,
-) -> None:
-    accession = run.filing.accession
-    supplement = supp.linked(conn, accession)
-    text = _text(text_dir, accession)
-    if supplement is None or supplement.meeting_id is None or text is None:
-        why = "text file missing" if text is None else "no longer linked to a meeting"
-        with conn.transaction():
-            store.finish_llm_run(conn, run.run_id, replace(result.outcome, status="failed",
-                                                           detail=why))  # fmt: skip
-        tally.add("failed", accession, why)
-        return
-
-    def finish(outcome: Outcome) -> int:
-        store.finish_llm_run(conn, run.run_id, outcome)
-        return run.run_id
-
-    if not result.retry:
-        _apply(conn, supplement, text, result.outcome, finish, tally)
-        return
-    batch_final = replace(result.outcome, detail=f"{result.outcome.detail}; retried directly")
-    items = supp.meeting_items(conn, supplement.meeting_id)
-    started = _now()
-    outcome = run_supplement(client, settings, text, items)
-
-    def supersede(direct: Outcome) -> int:
-        store.finish_llm_run(conn, run.run_id, batch_final)
-        return _record(conn, supplement.filing_id, settings, direct, started)
-
-    _apply(conn, supplement, text, outcome, supersede, tally)
-
-
-def _collect(
-    conn: psycopg.Connection,
-    client: anthropic.Anthropic,
-    settings: LlmSettings,
-    text_dir: Path,
-    tally: _Tally,
-) -> None:
-    for batch_id, group in groupby(store.submitted_runs(conn, _KIND), key=lambda r: r.batch_id):
-        runs = list(group)
-        try:
-            if batch_status(client, batch_id) != "ended":
-                tally.counts["waiting"] += len(runs)
-                continue
-            results = batch_outcomes(client, batch_id, [r.filing.accession for r in runs])
-        except _API_ERRORS as error:
-            tally.counts["waiting"] += len(runs)
-            tally.errors.append(f"batch {batch_id}: {type(error).__name__}")
-            continue
-        for run in runs:
-            _collect_one(
-                conn, client, settings, text_dir, run, results[run.filing.accession], tally
-            )
+SPEC = llm_stage.StageSpec(
+    name="supplements",
+    kind="supplement",
+    prompt_version=SUPPLEMENT_PROMPT_VERSION,
+    pending=lambda conn, accession: supp.pending_supplements(conn, None, accession),
+    relink=supp.linked,
+    prepare=_prepare,
+    params=_params,
+    apply=_apply,
+)
 
 
 def run(
@@ -352,17 +149,12 @@ def run(
     Returns:
         Counts and failure messages.
     """
-    tally = _Tally()
-    if mode == "collect":
-        _collect(conn, client, settings, text_dir, tally)
-        return tally.result()
-    ready = _ready(conn, text_dir, tally, limit, accession)
-    if mode == "submit":
-        _submit(conn, client, settings, ready, tally)
-    else:
-        for supplement, text in ready:
-            _direct(conn, client, settings, supplement, text, tally)
-    return tally.result()
+    tally = llm_stage.run(
+        conn, client, settings, text_dir, SPEC, mode=mode, limit=limit, accession=accession
+    )
+    names = ("checked", "in_review", "out_of_scope", "failed", "submitted", "waiting",
+             "applied", "pending")  # fmt: skip
+    return SupplementResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
 
 
 def _run(args: argparse.Namespace) -> int:
