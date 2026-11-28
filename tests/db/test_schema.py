@@ -228,3 +228,39 @@ def test_review_decision_accepts_change_decisions(conn: psycopg.Connection) -> N
             "insert into reviews (filing_id, decision, reviewer) values (%s, %s, 'q')",
             (filing_id, decision),
         )
+
+
+def _vote_result(conn: psycopg.Connection, **columns: object) -> None:
+    filing_id, item_id = _review_ids(conn)
+    names = ["ballot_item_id", "source_filing_id", *columns]
+    values = [item_id, filing_id, *columns.values()]
+    conn.execute(
+        sql.SQL("insert into vote_results ({}) values ({})").format(
+            sql.SQL(", ").join(map(sql.Identifier, names)),
+            sql.SQL(", ").join(sql.Placeholder() * len(names)),
+        ),
+        values,
+    )
+
+
+def test_vote_result_outcome_vocabulary(conn: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _vote_result(conn, outcome="won")
+
+
+def test_vote_result_records_withheld_and_both_outcomes(conn: psycopg.Connection) -> None:
+    _vote_result(
+        conn,
+        votes_for=10,
+        votes_withheld=2,
+        outcome="elected",
+        computed_outcome="elected",
+        outcome_quote="was elected",
+        extraction_run_id=None,
+    )
+    row = conn.execute(
+        "select votes_withheld, outcome, computed_outcome, outcome_quote from vote_results"
+    ).fetchone()
+    assert row == (2, "elected", "elected", "was elected")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("update vote_results set computed_outcome = 'won'")

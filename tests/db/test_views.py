@@ -368,9 +368,9 @@ def _hidden_rows(conn: psycopg.Connection) -> set[str]:
     # Published by its own column, hidden only because its item is unpublished.
     conn.execute(
         """
-        insert into vote_results (ballot_item_id, nominee_id, outcome, source_filing_id,
-                                  published_at)
-        values (%s, %s, 'SECRET result', %s, now())
+        insert into vote_results (ballot_item_id, nominee_id, outcome, outcome_quote,
+                                  source_filing_id, published_at)
+        values (%s, %s, 'passed', 'SECRET result', %s, now())
         """,
         (item_id, nominee_id, filing_id),
     )

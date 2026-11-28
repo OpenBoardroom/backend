@@ -68,7 +68,9 @@
     "votes_three_years",
     "outcome",
     "source_url",
-    "published_at"
+    "published_at",
+    "votes_withheld",
+    "outcome_quote"
   ],
   "public_corrections": [
     "id",
