@@ -1,0 +1,215 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "meeting_date",
+    "date_quote",
+    "items"
+  ],
+  "properties": {
+    "meeting_date": {
+      "type": "string",
+      "description": "YYYY-MM-DD"
+    },
+    "date_quote": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    }
+  },
+  "$defs": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "for",
+        "against",
+        "abstain",
+        "withheld",
+        "broker_non_votes",
+        "one_year",
+        "two_years",
+        "three_years"
+      ],
+      "properties": {
+        "for": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "against": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "abstain": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "withheld": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "broker_non_votes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "one_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "two_years": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "three_years": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "nominee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "counts",
+        "stated_outcome",
+        "outcome_quote"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/$defs/counts"
+        },
+        "stated_outcome": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "passed",
+                "failed",
+                "elected",
+                "not_elected",
+                "one_year",
+                "two_years",
+                "three_years",
+                "not_presented"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome_quote": {
+          "type": "string"
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "part",
+        "stated_outcome",
+        "outcome_quote",
+        "counts",
+        "nominees"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer"
+        },
+        "part": {
+          "type": "string"
+        },
+        "stated_outcome": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "passed",
+                "failed",
+                "elected",
+                "not_elected",
+                "one_year",
+                "two_years",
+                "three_years",
+                "not_presented"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome_quote": {
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/$defs/counts"
+        },
+        "nominees": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nominee"
+          }
+        }
+      }
+    }
+  }
+}

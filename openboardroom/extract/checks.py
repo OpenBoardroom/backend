@@ -118,6 +118,19 @@ def _quote_problem(field: str, quote: object, haystack: str) -> str | None:
     return None
 
 
+def date_in_quote(day: date, quote: str) -> bool:
+    """Whether a quote states ``day`` the way filings write dates.
+
+    Args:
+        day: The date.
+        quote: The quote.
+
+    Returns:
+        True when one of the date's written forms appears in the quote.
+    """
+    return _date_in_quote(day, quote)
+
+
 def quote_problem(field: str, quote: object, text: str) -> str | None:
     """Check one quote against a filing, as the quotes check does (spec §6.4).
 
