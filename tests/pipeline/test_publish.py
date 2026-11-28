@@ -104,3 +104,29 @@ def test_publish_leaves_supplements_alone(conn: psycopg.Connection) -> None:
     assert conn.execute("select stage from filings where form = 'DEFA14A'").fetchone() == (
         "checked",
     )
+
+
+def test_publish_results_of_reconciled_8ks_only(admin_conn: psycopg.Connection) -> None:
+    from results_fixtures import seed_apple
+    from review_seed import add_8k
+
+    seed_apple(admin_conn)
+    reconciled = add_8k(admin_conn, "0001140361-26-006577", "2026-02-24", stage="reconciled")
+    in_review = add_8k(admin_conn, "0001140361-26-006578", "2026-02-25", stage="in_review")
+    items = [i for (i,) in admin_conn.execute("select id from ballot_items order by id").fetchall()]
+    admin_conn.execute("update ballot_items set published_at = null where id = %s", (items[4],))
+    for filing_id, item_id, withheld in ((reconciled, items[1], 7), (reconciled, items[4], None),
+                                         (in_review, items[2], None)):  # fmt: skip
+        admin_conn.execute(
+            "insert into vote_results (ballot_item_id, votes_for, votes_withheld, outcome, "
+            "outcome_quote, source_filing_id) values (%s, 10, %s, 'passed', 'it was approved', %s)",
+            (item_id, withheld, filing_id),
+        )
+
+    result = publish(admin_conn, NOW)
+
+    assert result.results == 1
+    admin_conn.execute("set local role web_ro")
+    assert admin_conn.execute(
+        "select ballot_item_id, votes_withheld, outcome_quote from published_vote_results"
+    ).fetchall() == [(items[1], 7, "it was approved")]

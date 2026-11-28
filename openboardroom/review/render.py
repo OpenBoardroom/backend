@@ -1,6 +1,7 @@
 """Plain-text rendering of a filing for review in a terminal."""
 
 import json
+from typing import Any
 from urllib.parse import quote
 
 from openboardroom.review.store import ChangeView, FilingView, ItemView
@@ -117,6 +118,30 @@ def change(view: ChangeView) -> str:
     return "\n".join(lines)
 
 
+_COUNT_NAMES = ("for", "against", "abstain", "withheld", "broker_non_votes", "one_year",
+                "two_years", "three_years")  # fmt: skip
+
+
+def _count_line(label: str, entry: dict[str, Any]) -> str:
+    counts = ", ".join(
+        f"{name} {entry['counts'][name]}"
+        for name in _COUNT_NAMES
+        if entry["counts"].get(name) is not None
+    )
+    outcome = entry.get("stated_outcome") or "no stated outcome"
+    return f"  {label}: {outcome}" + (f" · {counts}" if counts else "")
+
+
+def _results(read: dict[str, Any]) -> list[str]:
+    """An 8-K's results read, item by item and nominee by nominee."""
+    lines = [f"Results read from the 8-K (meeting {read.get('meeting_date')}):"]
+    for item in read.get("items", []):
+        label = f"item {item['number']}{item['part']}"
+        lines.append(_count_line(label, item))
+        lines += [_count_line(f"{label}, {n['name']}", n) for n in item.get("nominees", [])]
+    return lines
+
+
 def filing(view: FilingView) -> str:
     """Render a whole filing: header, failed checks, meeting, and every item.
 
@@ -146,6 +171,8 @@ def filing(view: FilingView) -> str:
         lines.append("no items")
     for each in view.items:
         lines += ["", item(each, view.source_url)]
+    if view.results is not None:
+        lines += ["", *_results(view.results)]
     if view.changes:
         lines += ["", "Pending changes from supplements:"]
         lines += [change(each) for each in view.changes]

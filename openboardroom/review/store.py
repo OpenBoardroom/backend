@@ -14,7 +14,9 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from openboardroom.extract.checks import iso_date
 from openboardroom.extract.store import set_stage
+from openboardroom.reconcile import store as rstore
 
 ITEM_COLUMNS = (
     "title", "type", "category", "effect", "lead_filer", "representative", "co_filers",
@@ -153,6 +155,8 @@ class FilingView:
         failed_checks: ``(check, detail)`` for each check the latest llm or
             supplement run failed.
         changes: Pending changes to the meeting's ballot, oldest first.
+        results: For an 8-K, its latest reconcile run's read (meeting date and
+            per-item counts and outcomes); None otherwise.
     """
 
     filing_id: int
@@ -164,6 +168,7 @@ class FilingView:
     items: list[ItemView]
     failed_checks: list[tuple[str, str]]
     changes: list[ChangeView] = field(default_factory=lambda: [])
+    results: dict[str, Any] | None = None
 
 
 def queue(conn: psycopg.Connection) -> list[QueuedFiling]:
@@ -236,7 +241,7 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
             select cr.check_name, cr.detail from check_results cr
             where cr.extraction_run_id = (
                 select max(id) from extraction_runs
-                where filing_id = %s and kind in ('llm', 'supplement')
+                where filing_id = %s and kind in ('llm', 'supplement', 'reconcile')
             ) and not cr.passed
             order by cr.id
             """,
@@ -272,7 +277,18 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
         views,
         [(row["check_name"], row["detail"] or "") for row in failed],
         [ChangeView(*row.values()) for row in changes],
+        _latest_read(conn, filing["id"]),
     )
+
+
+def _latest_read(conn: psycopg.Connection, filing_id: int) -> dict[str, Any] | None:
+    """An 8-K's latest reconcile run output, or None."""
+    row = conn.execute(
+        "select output from extraction_runs where filing_id = %s and kind = 'reconcile' "
+        "and output is not null order by id desc limit 1",
+        (filing_id,),
+    ).fetchone()
+    return cast(dict[str, Any], row[0]) if row else None
 
 
 def _item_view(cursor: psycopg.Cursor[dict[str, Any]], row: dict[str, Any]) -> ItemView:
@@ -712,14 +728,56 @@ def clear(conn: psycopg.Connection, accession: str, reviewer: str, reason: str) 
         filing_id, stage = _filing(conn, accession)
         if stage != "in_review":
             raise ReviewError(f"{accession} is {stage}, not in_review")
+        form = _form(conn, filing_id)
+        if form == "8-K":
+            return _clear_results(conn, accession, filing_id, reviewer, reason)
         # A supplement has no items of its own; a proxy without items needs requeueing.
-        if _form(conn, filing_id) == "DEF 14A" and _item_count(conn, filing_id) == 0:
+        if form == "DEF 14A" and _item_count(conn, filing_id) == 0:
             raise ReviewError(f"{accession} has no items; requeue it to extract again")
         set_stage(conn, filing_id, "checked")
         return _record(conn, filing_id, "clear", reviewer, reason=reason)
 
 
-_REQUEUE_STAGES = ("in_review", "checked", "out_of_scope")
+def _clear_results(
+    conn: psycopg.Connection, accession: str, filing_id: int, reviewer: str, reason: str
+) -> int:
+    """Clear an 8-K: write the results that match, list the rest, and mark it reconciled.
+
+    A reviewer clears an 8-K when its read is right and a mismatch is ours (a
+    nickname, say). A read whose counts or quotes failed is re-read instead.
+    """
+    run = conn.execute(
+        "select id, output from extraction_runs where filing_id = %s and kind = 'reconcile' "
+        "and output is not null order by id desc limit 1",
+        (filing_id,),
+    ).fetchone()
+    if run is None:
+        raise ReviewError(f"{accession} has no results read; requeue it to read again")
+    run_id, read = run
+    failed = conn.execute(
+        "select check_name from check_results where extraction_run_id = %s and not passed "
+        "and check_name <> 'consistency'",
+        (run_id,),
+    ).fetchall()
+    if failed:
+        raise ReviewError(f"{accession}'s read failed its {failed[0][0]} check; requeue it")
+    company = conn.execute("select company_id from filings where id = %s", (filing_id,)).fetchone()
+    day = iso_date(read["meeting_date"])
+    meeting_id = rstore.meeting_for(conn, company[0], day) if company and day else None
+    if meeting_id is None:
+        raise ReviewError(
+            f"no stored meeting on {read['meeting_date']}; leave {accession} in review"
+        )
+    matched = rstore.match(read, rstore.items_for(conn, meeting_id))
+    review_id = _record(
+        conn, filing_id, "clear", reviewer, reason=reason, after={"left_out": matched.problems}
+    )
+    rstore.write_results(conn, filing_id, run_id, matched.rows)
+    set_stage(conn, filing_id, "reconciled")
+    return review_id
+
+
+_REQUEUE_STAGES = ("in_review", "checked", "out_of_scope", "reconciled")
 # Child rows first; the 2026-11-24 reset deleted in this order.
 _REQUEUE_DELETES = (
     "delete from item_texts where ballot_item_id in (select id from _items) "
@@ -728,6 +786,8 @@ _REQUEUE_DELETES = (
     "delete from ballot_items where id in (select id from _items)",
     "delete from meetings where proxy_filing_id = %(filing)s",
     "delete from check_results where extraction_run_id in (select id from _runs)",
+    # An 8-K's unpublished results (published ones block the requeue).
+    "delete from vote_results where source_filing_id = %(filing)s",
     "delete from extraction_runs where id in (select id from _runs)",
 )
 
@@ -779,6 +839,9 @@ def requeue(conn: psycopg.Connection, accession: str, reviewer: str, reason: str
             ("select exists (select 1 from pending_changes pc join meetings m "
              "on m.id = pc.meeting_id where m.proxy_filing_id = %(filing)s)",
              "has changes from supplements"),
+            # An 8-K whose results are public.
+            ("select exists (select 1 from vote_results where source_filing_id = %(filing)s "
+             "and published_at is not null)", "has published results"),
             # A supplement whose runs recorded changes: re-reading it would orphan them.
             ("select exists (select 1 from pending_changes "
              "where extraction_run_id in (select id from _runs))",
