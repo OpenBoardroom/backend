@@ -299,5 +299,27 @@ v2 costs more per supplement than v1 (about 4.7 cents here, against 2.4), becaus
 
 ### First live run
 
-To record after the run (Apple, JPM, Berkshire, Alphabet, Exxon direct, then a batch for the rest, then `--report --season 2026`).
+**Steps (2026-11-28).** Local database migrated with `dbmate up` (migration `20261128000001_vote_results`). Then five 8-Ks one at a time, Claude Opus 5.5 at effort `high`, results prompt v1, each with the API key passed from Keychain for that command only:
+
+```sh
+uv run obr reconcile --filing <accession>
+```
+
+| Company | 8-K | Meeting | Result | Rows written |
+|---|---|---|---|---|
+| Apple | `0001140361-26-006577` | 2026-02-24 | reconciled | 13 (5 items, 8 nominees) |
+| JPMorgan | `0000019617-26-000228` | 2026-05-19 | reconciled | 18 (7 items, 11 nominees) |
+| Berkshire | `0001193125-26-212148` | 2026-05-02 | reconciled | 17 (4 items, 13 nominees) |
+| Alphabet | `0001193125-26-267578` | 2026-06-05 | reconciled | 24 (14 items, 10 nominees) |
+| ExxonMobil | `0000034088-26-000078` | 2026-05-27 | reconciled | 18 (6 items, 12 nominees) |
+
+What the run showed:
+
+- **No checks failed.** Every count passed the verbatim check and the row check (counts together, in order, after the nominee's name), and every quote was found.
+- **Stated and computed outcomes agree** on every item where both exist: 23 items across Apple, JPMorgan, and Alphabet, under `shares_present_and_voting`, `shares_present`, and `votes_cast` standards. Nominee outcomes were computed and agree for Apple, JPMorgan, Alphabet, and Exxon.
+- **Exxon and Berkshire state no outcomes** for their proposals, so those outcomes are computed only (Exxon: items 2–4 passed, 5–6 failed; Berkshire: say on pay passed, frequency three years, item 4 failed). Spot-checked against the 8-K text: Exxon's Texas redomiciliation, 2,216,403,048 for and 896,852,562 against (71.2%), passes a majority of votes cast.
+- **Berkshire's director election is a plurality,** so nominee outcomes aren't computed; the 8-K reports For and Withheld (Gregory E. Abel: 431,852 and 3,454, matching the text). Berkshire reports Class A and Class B shares voting together; the counts are as printed. Three nominees named Buffett share a surname, so their rows were checked by position only (the final review's fix-pass ruling); their counts match the text.
+- **Spend:** 28,811 input and 14,381 output tokens, $0.40 at standard rates, about $0.08 per 8-K. Output (mostly thinking) is half of input, much more than the plan assumed, so the remaining 89 linked 8-Ks would cost about **$3.60 batched**, not under $1 **(estimate)**.
+
+Still to run: `--submit` and `--collect` for the remaining 8-Ks, then `--report --season 2026`.
 
