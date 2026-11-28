@@ -235,3 +235,28 @@ def test_cli_rejects_bad_arguments_and_reports_errors(
     monkeypatch.setattr(stage, "run", failing_run)
     assert main(["reconcile", "--collect"]) == 1
     assert "reconcile failed: x: text file missing" in capsys.readouterr().err
+
+
+def test_results_already_stored_from_another_8k_go_to_review(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _setup(conn, tmp_path)
+    earlier = add_8k(conn, "0001140361-26-006500", "2026-02-24", stage="reconciled")
+    item = conn.execute("select id from ballot_items where number = '2'").fetchone()
+    assert item is not None
+    conn.execute(
+        "insert into vote_results (ballot_item_id, votes_for, outcome, source_filing_id) "
+        "values (%s, 1, 'passed', %s)",
+        (item[0], earlier),
+    )
+
+    result = run(
+        conn, mock_client(Recorder(stream_response(_message(apple())))), SETTINGS, tmp_path,
+        mode="direct",
+    )  # fmt: skip
+
+    assert result.in_review == 1 and _results(conn) == 1
+    detail = conn.execute(
+        "select detail from check_results where not passed and check_name = 'consistency'"
+    ).fetchone()
+    assert detail == ("item 2 already has results from 0001140361-26-006500",)

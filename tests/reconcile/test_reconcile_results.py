@@ -75,3 +75,59 @@ def test_nominee_outcome_quote_is_checked() -> None:
     found = problems(out, TEXT)
 
     assert found == ["item 1, Wanda Austin: outcome_quote not found in filing text"]
+
+
+def _row_problem(problems_found: list[str], label: str) -> bool:
+    return any(p.startswith(f"{label}: ") and "row of counts" in p for p in problems_found)
+
+
+def test_swapped_for_and_against_fail() -> None:
+    read = apple()
+    counts = read["items"][1]["counts"]
+    counts["for"], counts["against"] = counts["against"], counts["for"]
+
+    assert _row_problem(problems(read, TEXT), "item 2")
+
+
+def test_counts_from_another_nominee_fail() -> None:
+    read = apple()
+    nominees = read["items"][0]["nominees"]
+    nominees[0]["counts"], nominees[1]["counts"] = nominees[1]["counts"], nominees[0]["counts"]
+
+    found = problems(read, TEXT)
+
+    assert _row_problem(found, "item 1, Wanda Austin") and _row_problem(found, "item 1, Tim Cook")
+
+
+def test_counts_from_another_item_fail() -> None:
+    read = apple()
+    items = read["items"]
+    items[2]["counts"], items[3]["counts"] = items[3]["counts"], items[2]["counts"]
+
+    assert _row_problem(problems(read, TEXT), "item 4")
+
+
+def test_counts_mixed_across_rows_fail() -> None:
+    read = apple()
+    read["items"][1]["counts"]["abstain"] = read["items"][4]["counts"]["abstain"]
+
+    assert _row_problem(problems(read, TEXT), "item 2")
+
+
+def test_nominees_sharing_a_surname_are_checked_by_position_only() -> None:
+    text = "For\nAgainst\nAnn Smith\n10,000\n200\nBo Smith\n9,000\n300\n"
+    read: dict[str, Any] = {
+        "meeting_date": "2026-02-24",
+        "date_quote": "",
+        "items": [],
+    }
+    item = copy.deepcopy(apple()["items"][0])
+    item["nominees"] = [
+        {"name": name, "counts": {**item["nominees"][0]["counts"], "for": f, "against": a,
+                                  "abstain": None, "broker_non_votes": None},
+         "stated_outcome": None, "outcome_quote": ""}
+        for name, f, a in (("Ann Smith", 10_000, 200), ("Bo Smith", 9_000, 300))
+    ]  # fmt: skip
+    read["items"] = [item]
+
+    assert [p for p in problems(read, text) if "row of counts" in p] == []

@@ -347,3 +347,25 @@ def test_refusal_records_a_check_with_the_reason(conn: psycopg.Connection, tmp_p
         "select check_name, detail from check_results where not passed"
     ).fetchone()
     assert detail is not None and detail[0] == "consistency" and "refusal" in detail[1]
+
+
+def test_direct_builds_each_request_after_earlier_changes(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _setup(conn, tmp_path)
+    second = "0000320193-26-000102"
+    add_supplement(conn, second, "2026-01-21")
+    (tmp_path / f"{second}.txt").write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    recorder = Recorder(
+        stream_response(_message(_withdraw())), stream_response(_message({"changes": []}))
+    )
+
+    run(conn, mock_client(recorder), SETTINGS, tmp_path, mode="direct")
+
+    assert (
+        '"status": "active"' in recorder.body(0)["messages"][0]["content"].split('"number": "2"')[1]
+    )
+    assert (
+        '"status": "withdrawn"'
+        in recorder.body(1)["messages"][0]["content"].split('"number": "2"')[1]
+    )

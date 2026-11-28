@@ -76,6 +76,13 @@ class ResultRow:
     computed_outcome: str | None
     outcome_quote: str | None
 
+    @property
+    def disagrees(self) -> bool:
+        """Whether the stated and computed outcomes both exist and differ."""
+        return bool(
+            self.outcome and self.computed_outcome and self.outcome != self.computed_outcome
+        )
+
 
 @dataclass(frozen=True)
 class MatchResult:
@@ -266,11 +273,22 @@ def _nominee_rows(
     item: StoredItem, entry: dict[str, Any], shares: int | None, problems: list[str]
 ) -> list[ResultRow]:
     label = f"item {item.number}"
-    stored = {name_key(name): (nominee_id, name) for nominee_id, name in item.nominees}
+    stored: dict[tuple[str, str], tuple[int, str]] = {}
+    for nominee_id, name in item.nominees:
+        key = name_key(name)
+        if key in stored:
+            # Counts could land on the wrong one, so neither is matched.
+            problems.append(
+                f"{label}: stored nominees {stored[key][1]} and {name} can't be told apart"
+            )
+        stored[key] = (nominee_id, name)
     rows: list[ResultRow] = []
     seen: set[tuple[str, str]] = set()
     for nominee in entry["nominees"]:
         key = name_key(nominee["name"])
+        if key in seen:
+            problems.append(f"{label}: the 8-K read names {nominee['name']} twice")
+            continue
         if key not in stored:
             problems.append(f"{label}: nominee {nominee['name']} isn't one we stored")
             continue
@@ -283,6 +301,36 @@ def _nominee_rows(
         if key not in seen:
             problems.append(f"{label}: stored nominee {name} has no result")
     return rows
+
+
+def _has_votes(entry: dict[str, Any]) -> bool:
+    entries = [entry, *entry["nominees"]]
+    return any(v is not None for e in entries for v in e["counts"].values())
+
+
+def stored_elsewhere(conn: psycopg.Connection, filing_id: int, rows: list[ResultRow]) -> list[str]:
+    """Rows that already have results from another 8-K (an amendment, say).
+
+    Args:
+        conn: Database connection.
+        filing_id: The 8-K being reconciled.
+        rows: Rows from ``match``.
+
+    Returns:
+        One problem per item with results from another filing.
+    """
+    item_ids = sorted({row.ballot_item_id for row in rows})
+    found = conn.execute(
+        """
+        select distinct bi.number, f.accession from vote_results vr
+        join ballot_items bi on bi.id = vr.ballot_item_id
+        join filings f on f.id = vr.source_filing_id
+        where vr.ballot_item_id = any(%s) and vr.source_filing_id <> %s
+        order by bi.number, f.accession
+        """,
+        (item_ids, filing_id),
+    ).fetchall()
+    return [f"item {number} already has results from {accession}" for number, accession in found]
 
 
 def match(read: dict[str, Any], meeting: MeetingItems) -> MatchResult:
@@ -305,7 +353,13 @@ def match(read: dict[str, Any], meeting: MeetingItems) -> MatchResult:
         if item is None:
             problems.append(f"item {key} isn't on the ballot we stored")
             continue
+        if key in seen:
+            problems.append(f"item {key} appears twice in the 8-K read")
+            continue
         seen.add(key)
+        if item.status == "withdrawn" and _has_votes(entry):
+            problems.append(f"item {key} is withdrawn, but the 8-K read reports votes on it")
+            continue
         shares = meeting.shares_outstanding
         rows.append(
             _row(item.id, None, entry, item.standard, shares, _kind(item), problems,

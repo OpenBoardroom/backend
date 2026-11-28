@@ -233,6 +233,10 @@ def _direct(
     tally: Tally,
 ) -> None:
     filing, context, text = item
+    # An earlier filing in this run may have changed the context (a withdrawal).
+    fresh = spec.prepare(conn, filing)
+    if not isinstance(fresh, SetAside):
+        context = fresh
     started = _now()
     outcome = run_params(client, spec.params(settings, text, context))
 

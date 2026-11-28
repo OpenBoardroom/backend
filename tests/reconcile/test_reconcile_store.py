@@ -191,3 +191,51 @@ def test_latest_meeting_before_and_name_keys(conn: psycopg.Connection) -> None:
     assert store.latest_meeting_before(conn, company, date(2026, 2, 28)) is None
     assert store.name_key("Arthur D. Levinson, Jr.") == ("arthur", "levinson")
     assert store.name_key(" .. ") == ("", "")
+
+
+def test_nominees_that_share_a_name_key_are_a_problem(conn: psycopg.Connection) -> None:
+    meeting = _meeting(conn)
+    conn.execute("update nominees set name = 'John Smith Jr.' where name = 'Ann Lee'")
+    conn.execute("update nominees set name = 'John Smith Sr.' where name = 'Bo Chen'")
+    twins = store.items_for(conn, meeting.meeting_id)
+    read = _read(_election(("John Smith Jr.", 9, 1), ("John Smith Sr.", 8, 2)),
+                 _proposal(votes=(30, 70)))  # fmt: skip
+
+    result = store.match(read, twins)
+
+    assert "item 1: stored nominees John Smith Jr. and John Smith Sr. can't be told apart" in (
+        result.problems
+    )
+
+
+def test_repeated_nominee_or_item_in_the_read_is_a_problem(conn: psycopg.Connection) -> None:
+    meeting = _meeting(conn)
+    read = _read(_election(("Ann Lee", 9, 1), ("Ann B. Lee", 9, 1), ("Bo Chen", 8, 2)),
+                 _proposal(votes=(30, 70)), _proposal(votes=(30, 70)))  # fmt: skip
+
+    problems = store.match(read, meeting).problems
+
+    assert "item 1: the 8-K read names Ann B. Lee twice" in problems
+    assert "item 2 appears twice in the 8-K read" in problems
+
+
+def test_votes_on_a_withdrawn_item_are_a_problem(conn: psycopg.Connection) -> None:
+    meeting = _meeting(conn)
+    conn.execute("update ballot_items set status = 'withdrawn' where number = '2'")
+    withdrawn = store.items_for(conn, meeting.meeting_id)
+    read = _read(_election(("Ann Lee", 9, 1), ("Bo Chen", 8, 2)), _proposal(votes=(30, 70)))
+
+    assert store.match(read, withdrawn).problems == [
+        "item 2 is withdrawn, but the 8-K read reports votes on it"
+    ]
+
+
+def test_rows_flag_a_disagreement(conn: psycopg.Connection) -> None:
+    meeting = _meeting(conn)
+    read = _read(_election(("Ann Lee", 9, 1), ("Bo Chen", 8, 2)),
+                 _proposal(outcome="passed", votes=(30, 70)))  # fmt: skip
+
+    rows = store.match(read, meeting).rows
+
+    assert [r.disagrees for r in rows if r.ballot_item_id == meeting.items[1].id] == [True]
+    assert not any(r.disagrees for r in rows if r.ballot_item_id != meeting.items[1].id)

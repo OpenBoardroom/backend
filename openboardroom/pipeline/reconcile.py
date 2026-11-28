@@ -146,8 +146,10 @@ def _apply(
         return
     meeting = sent if meeting_id == sent.meeting_id else rstore.items_for(conn, meeting_id)
     matched = rstore.match(output, meeting)
-    if matched.problems:
-        _to_review(conn, eight_k, run_id, matched.problems, "consistency", tally)
+    # A second 8-K for the meeting (an amendment, say) needs a person to choose.
+    found = matched.problems + rstore.stored_elsewhere(conn, eight_k.filing_id, matched.rows)
+    if found:
+        _to_review(conn, eight_k, run_id, found, "consistency", tally)
         return
     tally.counts["results"] += rstore.write_results(conn, eight_k.filing_id, run_id, matched.rows)
     extract_store.set_stage(conn, eight_k.filing_id, "reconciled")

@@ -48,8 +48,11 @@ def test_queue_and_show_an_8k_in_review(conn: psycopg.Connection) -> None:
     assert view.failed_checks == [("consistency", "item 1: x")]
     text = render.filing(view)
     assert "Results read from the 8-K (meeting 2026-02-24):" in text
-    assert "item 2: passed · for 11794611709, against 202435745, abstain 28621018" in text
-    assert "item 1, Wanda Austin: elected · for 9077916399" in text
+    assert (
+        "item 2 [Ratification of Auditor]: passed (computed passed) · for 11794611709, "
+        "against 202435745, abstain 28621018" in text
+    )
+    assert "item 1, Wanda Austin: elected (computed elected) · for 9077916399" in text
 
 
 def test_clear_8k_writes_its_matched_results(conn: psycopg.Connection) -> None:
@@ -114,3 +117,34 @@ def test_clear_refuses_refused_8k(conn: psycopg.Connection) -> None:
 
     with pytest.raises(ReviewError, match="no results read"):
         store.clear(conn, ACCESSION, "quinn", "r")
+
+
+def test_clear_leaves_out_rows_whose_outcomes_disagree(conn: psycopg.Connection) -> None:
+    read = apple()
+    read["items"][1]["stated_outcome"] = "failed"
+    _eight_k_in_review(conn, ("consistency", "item 2: the 8-K says failed"), read=read)
+
+    review_id = store.clear(conn, ACCESSION, "quinn", "the company misstated item 2")
+
+    assert _results(conn) == 12
+    assert conn.execute(
+        "select count(*) from vote_results vr join ballot_items bi on bi.id = vr.ballot_item_id "
+        "where bi.number = '2'"
+    ).fetchone() == (0,)
+    after = conn.execute("select after from reviews where id = %s", (review_id,)).fetchone()
+    assert after is not None
+    assert after[0]["left_out"] == ["item 2: the 8-K says failed, the counts give passed"]
+
+
+def test_show_an_8k_whose_date_or_item_links_nothing(conn: psycopg.Connection) -> None:
+    read = apple()
+    read["items"].append({**read["items"][4], "number": 6})
+    _eight_k_in_review(conn, read=read)
+    view = store.load(conn, ACCESSION)
+    assert view is not None and view.results is not None
+    assert "stored_title" not in view.results["items"][5]
+
+    conn.execute("update meetings set meeting_date = '2026-02-20'")
+    view = store.load(conn, ACCESSION)
+    assert view is not None and view.results is not None
+    assert "stored_title" not in view.results["items"][1]

@@ -4,6 +4,7 @@ Every decision runs in its own transaction, so a reviewer who quits halfway
 keeps what they decided.
 """
 
+import copy
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -282,13 +283,40 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
 
 
 def _latest_read(conn: psycopg.Connection, filing_id: int) -> dict[str, Any] | None:
-    """An 8-K's latest reconcile run output, or None."""
+    """An 8-K's latest reconcile run output, with the match shown beside it, or None.
+
+    Each read item gains ``stored_title`` (the stored item it matched) and each
+    item and nominee ``computed_outcome``, when the stated date links a meeting.
+    """
     row = conn.execute(
-        "select output from extraction_runs where filing_id = %s and kind = 'reconcile' "
-        "and output is not null order by id desc limit 1",
+        "select r.output, f.company_id from extraction_runs r join filings f on f.id = r.filing_id "
+        "where r.filing_id = %s and r.kind = 'reconcile' and r.output is not null "
+        "order by r.id desc limit 1",
         (filing_id,),
     ).fetchone()
-    return cast(dict[str, Any], row[0]) if row else None
+    if row is None:
+        return None
+    read = copy.deepcopy(cast(dict[str, Any], row[0]))
+    day = iso_date(str(read.get("meeting_date")))
+    meeting_id = rstore.meeting_for(conn, row[1], day) if day else None
+    if meeting_id is None:
+        return read
+    meeting = rstore.items_for(conn, meeting_id)
+    titles = {item.id: item.title for item in meeting.items}
+    by_number = {item.number: item for item in meeting.items}
+    computed = {(r.ballot_item_id, r.nominee_id): r.computed_outcome
+                for r in rstore.match(read, meeting).rows}  # fmt: skip
+    for entry in read.get("items", []):
+        item = by_number.get(f"{entry['number']}{entry['part']}")
+        if item is None:
+            continue
+        entry["stored_title"] = titles[item.id]
+        entry["computed_outcome"] = computed.get((item.id, None))
+        nominee_ids = {rstore.name_key(name): nid for nid, name in item.nominees}
+        for nominee in entry.get("nominees", []):
+            nid = nominee_ids.get(rstore.name_key(nominee["name"]))
+            nominee["computed_outcome"] = computed.get((item.id, nid)) if nid else None
+    return read
 
 
 def _item_view(cursor: psycopg.Cursor[dict[str, Any]], row: dict[str, Any]) -> ItemView:
@@ -772,7 +800,8 @@ def _clear_results(
     review_id = _record(
         conn, filing_id, "clear", reviewer, reason=reason, after={"left_out": matched.problems}
     )
-    rstore.write_results(conn, filing_id, run_id, matched.rows)
+    # A row whose stated and computed outcomes differ is listed, not written.
+    rstore.write_results(conn, filing_id, run_id, [r for r in matched.rows if not r.disagrees])
     set_stage(conn, filing_id, "reconciled")
     return review_id
 

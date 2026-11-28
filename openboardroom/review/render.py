@@ -129,6 +129,8 @@ def _count_line(label: str, entry: dict[str, Any]) -> str:
         if entry["counts"].get(name) is not None
     )
     outcome = entry.get("stated_outcome") or "no stated outcome"
+    if entry.get("computed_outcome"):
+        outcome += f" (computed {entry['computed_outcome']})"
     return f"  {label}: {outcome}" + (f" · {counts}" if counts else "")
 
 
@@ -137,7 +139,8 @@ def _results(read: dict[str, Any]) -> list[str]:
     lines = [f"Results read from the 8-K (meeting {read.get('meeting_date')}):"]
     for item in read.get("items", []):
         label = f"item {item['number']}{item['part']}"
-        lines.append(_count_line(label, item))
+        stored = f" [{item['stored_title']}]" if item.get("stored_title") else ""
+        lines.append(_count_line(label + stored, item))
         lines += [_count_line(f"{label}, {n['name']}", n) for n in item.get("nominees", [])]
     return lines
 
