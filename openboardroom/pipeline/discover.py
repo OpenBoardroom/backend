@@ -17,9 +17,12 @@ from openboardroom.companies import (
 )
 from openboardroom.config import Settings
 from openboardroom.edgar import EdgarClient, EdgarError, document_url
+from openboardroom.quality.notes import record_note
 
 PROXY_FORMS = ("DEF 14A", "DEFA14A")
-RESULTS_FORM = "8-K"
+# Results are sometimes filed in an amendment (BNY's 2026 results came in an
+# 8-K/A of an unrelated 8-K; BR-34).
+RESULTS_FORMS = ("8-K", "8-K/A")
 # Item 5.07 of Form 8-K: Submission of Matters to a Vote of Security Holders.
 RESULTS_ITEM = "5.07"
 # Membership is judged at the meeting date (spec §4), which isn't known until
@@ -85,12 +88,14 @@ class DiscoverResult:
         successor_notices: 8-K12B filings seen, which are reported, not stored.
         cik_drift: Covered companies whose ticker EDGAR maps to an unlinked CIK,
             or doesn't list.
+        notes: New data-quality notes, counted by kind (see ``quality.notes``).
     """
 
     new: int
     existing: int
     successor_notices: list[SuccessorNotice] = field(default_factory=lambda: [])
     cik_drift: list[CikDriftNotice] = field(default_factory=lambda: [])
+    notes: dict[str, int] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -202,11 +207,50 @@ def _edgar_ciks_by_ticker(client: EdgarClient) -> dict[str, str]:
     return ciks
 
 
+def is_results_form(form: str) -> bool:
+    """Whether a filing's form can carry vote results (8-K or 8-K/A).
+
+    Args:
+        form: The EDGAR form type.
+
+    Returns:
+        True for ``8-K`` and ``8-K/A``.
+    """
+    return form in RESULTS_FORMS
+
+
 def _is_kept(row: _Row) -> bool:
     if row.form in PROXY_FORMS:
         return True
     items = {item.strip() for item in row.items.split(",")}
-    return row.form == RESULTS_FORM and RESULTS_ITEM in items
+    return is_results_form(row.form) and RESULTS_ITEM in items
+
+
+def _insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: _Row) -> int | None:
+    """Store a filing at ``discovered``; return its id, or None when already stored."""
+    inserted = conn.execute(
+        """
+        insert into filings
+            (accession, company_id, cik, form, filed_at, source_url, primary_document)
+        values (%s, %s, %s, %s, %s, %s, %s)
+        on conflict (accession) do nothing
+        returning id
+        """,
+        (
+            row.accession,
+            company_id,
+            cik,
+            row.form,
+            # EDGAR gives a date only; midnight UTC keeps filed_at::date
+            # equal to it whatever the session time zone.
+            datetime.combine(row.filed, time(), tzinfo=UTC),
+            # Without a primary document this is the filing's directory,
+            # still a valid link to its source.
+            document_url(cik, row.accession, row.primary_document or ""),
+            row.primary_document,
+        ),
+    ).fetchone()
+    return inserted[0] if inserted else None
 
 
 def discover(
@@ -219,7 +263,7 @@ def discover(
     """Record new filings of the companies covered during `start`..`end`.
 
     Every CIK range of each covered company is polled. A DEF 14A, DEFA14A, or
-    8-K listing item 5.07 is kept only if its filing date is inside the window
+    8-K or 8-K/A listing item 5.07 is kept only if its filing date is inside the window
     and inside the range of the CIK it was filed under, and one of the
     company's memberships (not just their merged span) overlaps
     [filed - `MEMBERSHIP_LOOKBACK`, filed + `MEMBERSHIP_LOOKAHEAD`]. Companies
@@ -228,7 +272,8 @@ def discover(
     8-K12B filings dated inside the window are returned as successor notices
     and never stored. EDGAR's ticker file is read once: a covered company
     whose ticker maps to a CIK it doesn't have, or is missing, is returned as
-    a CIK drift notice. The caller commits.
+    a CIK drift notice. A results 8-K/A gets a ``results_in_amendment``
+    data-quality note. The caller commits.
 
     Args:
         conn: Connection with write access.
@@ -245,6 +290,7 @@ def discover(
         EdgarError: If EDGAR fails or returns submissions that can't be read.
     """
     new = existing = 0
+    notes: dict[str, int] = {}
     notices: list[SuccessorNotice] = []
     drift: list[CikDriftNotice] = []
     edgar_ciks = _edgar_ciks_by_ticker(client)
@@ -288,33 +334,19 @@ def discover(
                     and any(_could_cover_meeting(row.filed, m) for m in company.memberships)
                 ):
                     continue
-                inserted = conn.execute(
-                    """
-                    insert into filings
-                        (accession, company_id, cik, form, filed_at, source_url, primary_document)
-                    values (%s, %s, %s, %s, %s, %s, %s)
-                    on conflict (accession) do nothing
-                    returning id
-                    """,
-                    (
-                        row.accession,
-                        company.company_id,
-                        cik_range.cik,
-                        row.form,
-                        # EDGAR gives a date only; midnight UTC keeps filed_at::date
-                        # equal to it whatever the session time zone.
-                        datetime.combine(row.filed, time(), tzinfo=UTC),
-                        # Without a primary document this is the filing's directory,
-                        # still a valid link to its source.
-                        document_url(cik_range.cik, row.accession, row.primary_document or ""),
-                        row.primary_document,
-                    ),
-                ).fetchone()
-                if inserted is None:
+                filing_id = _insert_filing(conn, company.company_id, cik_range.cik, row)
+                if filing_id is None:
                     existing += 1
-                else:
-                    new += 1
-    return DiscoverResult(new=new, existing=existing, successor_notices=notices, cik_drift=drift)
+                    continue
+                new += 1
+                if row.form == "8-K/A" and record_note(
+                    conn, "results_in_amendment", company.company_id,
+                    f"form 8-K/A; EDGAR item tag {row.items}", filing_id=filing_id,
+                ):  # fmt: skip
+                    notes["results_in_amendment"] = notes.get("results_in_amendment", 0) + 1
+    return DiscoverResult(
+        new=new, existing=existing, successor_notices=notices, cik_drift=drift, notes=notes
+    )
 
 
 def _run(args: argparse.Namespace) -> int:

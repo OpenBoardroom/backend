@@ -165,3 +165,15 @@ def test_clear_refuses_8k_whose_items_have_results_from_another_8k(
 
     with pytest.raises(ReviewError, match="already has results from 0001140361-26-006500"):
         store.clear(conn, ACCESSION, "quinn", "r")
+
+
+def test_review_clears_an_amendment(conn: psycopg.Connection) -> None:
+    filing_id = _eight_k_in_review(conn)
+    conn.execute("update filings set form = '8-K/A' where id = %s", (filing_id,))
+
+    store.clear(conn, ACCESSION, "quinn", "fine")
+
+    assert conn.execute(
+        "select stage from filings where accession = %s", (ACCESSION,)
+    ).fetchone() == ("reconciled",)
+    assert _results(conn) == 13

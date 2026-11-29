@@ -594,3 +594,46 @@ def test_cli_exits_nonzero_on_edgar_error(
 
     assert code != 0
     assert "HTTP 503" in capsys.readouterr().err
+
+
+BNY_AMENDMENT = "0001193125-26-161599"
+
+
+def bny_only(tmp_path: Path) -> Path:
+    path = tmp_path / "companies_bny.csv"
+    path.write_text(
+        HEADER + "0001390777,BNY,Bank of New York Mellon Corp,sp100,2026-01-01,,false\n"
+    )
+    return path
+
+
+def test_amendment_tagged_507_is_collected_with_a_note(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    sync_companies(conn, bny_only(tmp_path))
+
+    result = run(conn, FakeEdgar({"CIK0001390777.json": load("submissions_bny.json")}), *SEASON)
+
+    assert ("2026-04-17", "8-K/A", BNY_AMENDMENT, "0001390777") in stored(conn)
+    assert result.notes == {"results_in_amendment": 1}
+    note = conn.execute(
+        "select n.kind, n.evidence from data_quality_notes n join filings f on f.id = n.filing_id "
+        "where f.accession = %s",
+        (BNY_AMENDMENT,),
+    ).fetchone()
+    assert note is not None and note[0] == "results_in_amendment"
+    assert "8-K/A" in note[1] and "5.02,5.07" in note[1]
+
+    again = run(conn, FakeEdgar({"CIK0001390777.json": load("submissions_bny.json")}), *SEASON)
+    assert again.notes == {}
+
+
+def test_amendment_without_507_is_ignored(conn: psycopg.Connection, tmp_path: Path) -> None:
+    sync_companies(conn, bny_only(tmp_path))
+    submissions = load("submissions_bny.json")
+    recent = submissions["filings"]["recent"]
+    recent["items"][recent["accessionNumber"].index(BNY_AMENDMENT)] = "5.02"
+
+    run(conn, FakeEdgar({"CIK0001390777.json": submissions}), *SEASON)
+
+    assert BNY_AMENDMENT not in {r[2] for r in stored(conn)}
