@@ -352,3 +352,11 @@ Counting elections by their nominees would make it 481 of 498 (96.6%); the rest 
 
 **Elections counted by nominees, and publication (2026-11-28).** At Quinn's call, the report now counts a director election as reconciled when every stored nominee has counts from a reconciled 8-K. This covers Berkshire's plurality election and Lowe's per-nominee outcomes: **481 of 498 (96.6%)**. Then `uv run obr publish` made **1,421 of 1,496** result rows public (`published_vote_results`, as `web_ro`: 1,421). The other 75 belong to IBM, PepsiCo, Texas Instruments, and Visa, whose proxies are still in review (hand-counted ballots), so their items and results wait. The 17 items still unreconciled: Amazon 1–7 (floor proposal), BNY 1–3 and Salesforce 1–6 (no 8-K discovered), Disney 3 (no stored threshold).
 
+**Review decisions and publication (2026-11-29, Quinn).**
+- **IBM, PepsiCo, Texas Instruments, Visa proxies cleared** (reviews 72–75). Each had failed the count check ("8 items for 4 candidates" and similar), so its ballot had been hand-checked. Their 8-Ks then reconciled against the stored ballots with every item matched and none extra (IBM 8/8, PepsiCo 6/6, TI 4/4, Visa 8/8), which confirms the item lists.
+- **Amazon's 8-K cleared** (review 76), with items 1–7 written. Item 8 is a floor proposal presented under the bylaws (a worker-oriented AI advisory council), not in the proxy. It is left out and listed in the review's `left_out`; floor proposals are OpenBoardroom/architecture#33.
+- **`uv run obr publish`:** 4 filings, 26 items, 93 results. Every stored result is now public (1,514 of 1,514).
+- **`uv run obr reconcile --report --season 2026`:** **514 of 524 items (98.1%)**, above the target. The 10 left:
+  - BNY 1–3 and Salesforce 1–6. Their results came as an 8-K/A and as an 8-K whose 5.07 isn't in EDGAR's item tag (OpenBoardroom/architecture#34).
+  - Disney 3. The proxy states no threshold for say on pay ("Abstentions … will therefore have the effect of a negative vote" is all it says), so no outcome is computed. Left as is on purpose: a threshold of 50 would be our inference, not a fact from the filing.
+
