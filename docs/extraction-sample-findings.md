@@ -350,3 +350,5 @@ The first three were fixed test-first (commit `0c71ee4`). Re-running the checks 
 
 Counting elections by their nominees would make it 481 of 498 (96.6%); the rest need Amazon's decision and the BNY and Salesforce 8-Ks.
 
+**Elections counted by nominees, and publication (2026-11-28).** At Quinn's call, the report now counts a director election as reconciled when every stored nominee has counts from a reconciled 8-K. This covers Berkshire's plurality election and Lowe's per-nominee outcomes: **481 of 498 (96.6%)**. Then `uv run obr publish` made **1,421 of 1,496** result rows public (`published_vote_results`, as `web_ro`: 1,421). The other 75 belong to IBM, PepsiCo, Texas Instruments, and Visa, whose proxies are still in review (hand-counted ballots), so their items and results wait. The 17 items still unreconciled: Amazon 1–7 (floor proposal), BNY 1–3 and Salesforce 1–6 (no 8-K discovered), Disney 3 (no stored threshold).
+

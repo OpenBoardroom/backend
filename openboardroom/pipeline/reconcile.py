@@ -68,7 +68,8 @@ class Report:
 
     Attributes:
         items: Published, active ballot items at meetings held that year, up to today.
-        reconciled: Those with an outcome (stated or computed) from a reconciled 8-K.
+        reconciled: Those with an outcome (stated or computed) from a reconciled
+            8-K, and director elections whose every nominee has counts from one.
         rate: ``reconciled / items``, or 0 when there are no items.
     """
 
@@ -287,8 +288,22 @@ def report(conn: psycopg.Connection, season: int, *, today: date | None = None) 
                count(*) filter (where exists (
                    select 1 from vote_results vr
                    join filings s on s.id = vr.source_filing_id
-                   where vr.ballot_item_id = bi.id and s.stage = 'reconciled'
+                   where vr.ballot_item_id = bi.id and vr.nominee_id is null
+                     and s.stage = 'reconciled'
                      and (vr.outcome is not null or vr.computed_outcome is not null)
+               ) or (
+                   -- An election reconciles by its nominees: each has counts
+                   -- from a reconciled 8-K (a plurality has no item outcome).
+                   exists (select 1 from nominees n where n.ballot_item_id = bi.id)
+                   and not exists (
+                       select 1 from nominees n where n.ballot_item_id = bi.id
+                       and not exists (
+                           select 1 from vote_results vr
+                           join filings s on s.id = vr.source_filing_id
+                           where vr.nominee_id = n.id and s.stage = 'reconciled'
+                             and (vr.votes_for is not null or vr.votes_withheld is not null)
+                       )
+                   )
                ))
         from ballot_items bi
         join meetings m on m.id = bi.meeting_id

@@ -392,3 +392,23 @@ def test_recheck_keeps_the_first_failures_through_out_of_scope_and_reruns(
     assert recheck(conn, tmp_path).out_of_scope == 1
     detail = conn.execute("select detail from extraction_runs where id = %s", (run_id,)).fetchone()
     assert detail is not None and "Dr. Ann Lee" in detail[0] and "no stored meeting on" in detail[0]
+
+
+def test_report_counts_an_election_by_its_nominees(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _setup(conn, tmp_path)
+    run(conn, mock_client(Recorder(stream_response(_message(apple())))), SETTINGS, tmp_path,
+        mode="direct")  # fmt: skip
+    # As for a plurality election: no item outcome, nominees with counts only.
+    conn.execute(
+        "update vote_results set outcome = null, computed_outcome = null "
+        "where ballot_item_id = (select id from ballot_items where number = '1')"
+    )
+    assert report(conn, 2026) == Report(items=5, reconciled=5, rate=1.0)
+
+    conn.execute(
+        "delete from vote_results where nominee_id = "
+        "(select id from nominees where name = 'Tim Cook')"
+    )
+    assert report(conn, 2026) == Report(items=5, reconciled=4, rate=0.8)
