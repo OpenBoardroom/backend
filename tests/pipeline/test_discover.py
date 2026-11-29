@@ -58,7 +58,12 @@ class FakeEdgar:
         self.requested.append(name)
         if name not in self.files:
             return httpx.Response(404)
-        return httpx.Response(200, json=self.files[name])
+        value = self.files[name]
+        if isinstance(value, bytes):  # a document
+            return httpx.Response(200, content=value)
+        if isinstance(value, int):  # an error status
+            return httpx.Response(value)
+        return httpx.Response(200, json=value)
 
     def client(self) -> EdgarClient:
         """Return a real EdgarClient that talks to this fake, with no rate-limit waits."""

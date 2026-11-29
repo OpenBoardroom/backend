@@ -4,7 +4,7 @@ import argparse
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 import psycopg
@@ -16,13 +16,12 @@ from openboardroom.companies import (
     covered_companies,
 )
 from openboardroom.config import Settings
-from openboardroom.edgar import EdgarClient, EdgarError, document_url
+from openboardroom.edgar import EdgarClient, EdgarError
+from openboardroom.pipeline.edgar_rows import Row, insert_filing, is_results_form
+from openboardroom.pipeline.results_gaps import find_gaps
 from openboardroom.quality.notes import record_note
 
 PROXY_FORMS = ("DEF 14A", "DEFA14A")
-# Results are sometimes filed in an amendment (BNY's 2026 results came in an
-# 8-K/A of an unrelated 8-K; BR-34).
-RESULTS_FORMS = ("8-K", "8-K/A")
 # Item 5.07 of Form 8-K: Submission of Matters to a Vote of Security Holders.
 RESULTS_ITEM = "5.07"
 # Membership is judged at the meeting date (spec §4), which isn't known until
@@ -98,15 +97,6 @@ class DiscoverResult:
     notes: dict[str, int] = field(default_factory=lambda: {})
 
 
-@dataclass(frozen=True)
-class _Row:
-    form: str
-    filed: date
-    accession: str
-    primary_document: str | None
-    items: str
-
-
 def _within(day: date, first: date, last: date | None) -> bool:
     return first <= day and (last is None or day <= last)
 
@@ -141,7 +131,7 @@ def _document_name(raw: object) -> str | None:
     return name or None
 
 
-def _rows(table: Mapping[str, Any], cik: str, source: str) -> list[_Row]:
+def _rows(table: Mapping[str, Any], cik: str, source: str) -> list[Row]:
     """Zip EDGAR's parallel arrays into rows, refusing arrays that don't line up."""
     columns: dict[str, list[Any]] = {}
     for name in FIELDS:
@@ -153,7 +143,7 @@ def _rows(table: Mapping[str, Any], cik: str, source: str) -> list[_Row]:
     if len(set(lengths.values())) > 1:
         raise EdgarError(f"CIK {cik} ({source}): filing arrays differ in length {lengths}")
     return [
-        _Row(
+        Row(
             form=str(form),
             filed=_parse_date(filed, cik, source),
             accession=str(accession),
@@ -172,7 +162,7 @@ def _object(value: object, cik: str, path: str) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
-def _submissions(client: EdgarClient, cik: str, start: date) -> list[_Row]:
+def _submissions(client: EdgarClient, cik: str, start: date) -> list[Row]:
     """Read a CIK's recent filings, plus any older pages that reach back to `start`."""
     filings = _object(client.submissions(cik).get("filings"), cik, "filings")
     rows = _rows(_object(filings.get("recent"), cik, "filings.recent"), cik, "filings.recent")
@@ -207,50 +197,11 @@ def _edgar_ciks_by_ticker(client: EdgarClient) -> dict[str, str]:
     return ciks
 
 
-def is_results_form(form: str) -> bool:
-    """Whether a filing's form can carry vote results (8-K or 8-K/A).
-
-    Args:
-        form: The EDGAR form type.
-
-    Returns:
-        True for ``8-K`` and ``8-K/A``.
-    """
-    return form in RESULTS_FORMS
-
-
-def _is_kept(row: _Row) -> bool:
+def _is_kept(row: Row) -> bool:
     if row.form in PROXY_FORMS:
         return True
     items = {item.strip() for item in row.items.split(",")}
     return is_results_form(row.form) and RESULTS_ITEM in items
-
-
-def _insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: _Row) -> int | None:
-    """Store a filing at ``discovered``; return its id, or None when already stored."""
-    inserted = conn.execute(
-        """
-        insert into filings
-            (accession, company_id, cik, form, filed_at, source_url, primary_document)
-        values (%s, %s, %s, %s, %s, %s, %s)
-        on conflict (accession) do nothing
-        returning id
-        """,
-        (
-            row.accession,
-            company_id,
-            cik,
-            row.form,
-            # EDGAR gives a date only; midnight UTC keeps filed_at::date
-            # equal to it whatever the session time zone.
-            datetime.combine(row.filed, time(), tzinfo=UTC),
-            # Without a primary document this is the filing's directory,
-            # still a valid link to its source.
-            document_url(cik, row.accession, row.primary_document or ""),
-            row.primary_document,
-        ),
-    ).fetchone()
-    return inserted[0] if inserted else None
 
 
 def discover(
@@ -259,6 +210,8 @@ def discover(
     start: date,
     end: date,
     index: str = "sp100",
+    *,
+    today: date | None = None,
 ) -> DiscoverResult:
     """Record new filings of the companies covered during `start`..`end`.
 
@@ -273,7 +226,8 @@ def discover(
     and never stored. EDGAR's ticker file is read once: a covered company
     whose ticker maps to a CIK it doesn't have, or is missing, is returned as
     a CIK drift notice. A results 8-K/A gets a ``results_in_amendment``
-    data-quality note. The caller commits.
+    data-quality note. Then, per company, results the item tag leaves out
+    are looked for (``results_gaps.find_gaps``). The caller commits.
 
     Args:
         conn: Connection with write access.
@@ -281,6 +235,7 @@ def discover(
         start: First day of the window.
         end: Last day of the window.
         index: Index whose members are covered.
+        today: The day of the run, for gap detection; today when None.
 
     Returns:
         Counts of new and already-stored filings, and any successor and CIK
@@ -311,8 +266,11 @@ def discover(
             drift.append(CikDriftNotice(company.company_id, company.ticker, edgar_cik))
         # covered_companies listed the CIKs in use over the widened dates; a
         # filing must be inside the real window, so poll only those used in it.
+        read: list[tuple[CikRange, Row]] = []
         for cik_range in (c for c in company.ciks if _overlaps(c, start, end)):
-            for row in _submissions(client, cik_range.cik, start):
+            submissions = _submissions(client, cik_range.cik, start)
+            read += [(cik_range, row) for row in submissions]
+            for row in submissions:
                 if not _within(row.filed, start, end):
                     continue
                 if row.form == SUCCESSOR_FORM:
@@ -334,7 +292,7 @@ def discover(
                     and any(_could_cover_meeting(row.filed, m) for m in company.memberships)
                 ):
                     continue
-                filing_id = _insert_filing(conn, company.company_id, cik_range.cik, row)
+                filing_id = insert_filing(conn, company.company_id, cik_range.cik, row)
                 if filing_id is None:
                     existing += 1
                     continue
@@ -344,6 +302,12 @@ def discover(
                     f"form 8-K/A; EDGAR item tag {row.items}", filing_id=filing_id,
                 ):  # fmt: skip
                     notes["results_in_amendment"] = notes.get("results_in_amendment", 0) + 1
+        gaps = find_gaps(
+            conn, client, company, read, since=start, today=today or datetime.now(UTC).date()
+        )
+        new += len(gaps.collected)
+        for kind, count in gaps.notes.items():
+            notes[kind] = notes.get(kind, 0) + count
     return DiscoverResult(
         new=new, existing=existing, successor_notices=notices, cik_drift=drift, notes=notes
     )

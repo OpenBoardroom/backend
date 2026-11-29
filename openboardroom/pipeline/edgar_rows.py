@@ -1,0 +1,72 @@
+"""A filing as EDGAR's submissions list it, and storing one (shared by discovery stages)."""
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
+
+import psycopg
+
+from openboardroom.edgar import document_url
+
+# Results are sometimes filed in an amendment (BNY's 2026 results came in an
+# 8-K/A of an unrelated 8-K; BR-34).
+RESULTS_FORMS = ("8-K", "8-K/A")
+
+
+@dataclass(frozen=True)
+class Row:
+    """One filing from a submissions list."""
+
+    form: str
+    filed: date
+    accession: str
+    primary_document: str | None
+    items: str
+
+
+def is_results_form(form: str) -> bool:
+    """Whether a filing's form can carry vote results (8-K or 8-K/A).
+
+    Args:
+        form: The EDGAR form type.
+
+    Returns:
+        True for ``8-K`` and ``8-K/A``.
+    """
+    return form in RESULTS_FORMS
+
+
+def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row) -> int | None:
+    """Store a filing at ``discovered``.
+
+    Args:
+        conn: Connection with write access.
+        company_id: The company.
+        cik: The CIK it was filed under.
+        row: The filing.
+
+    Returns:
+        Its id, or None when it was already stored.
+    """
+    inserted = conn.execute(
+        """
+        insert into filings
+            (accession, company_id, cik, form, filed_at, source_url, primary_document)
+        values (%s, %s, %s, %s, %s, %s, %s)
+        on conflict (accession) do nothing
+        returning id
+        """,
+        (
+            row.accession,
+            company_id,
+            cik,
+            row.form,
+            # EDGAR gives a date only; midnight UTC keeps filed_at::date
+            # equal to it whatever the session time zone.
+            datetime.combine(row.filed, time(), tzinfo=UTC),
+            # Without a primary document this is the filing's directory,
+            # still a valid link to its source.
+            document_url(cik, row.accession, row.primary_document or ""),
+            row.primary_document,
+        ),
+    ).fetchone()
+    return inserted[0] if inserted else None
