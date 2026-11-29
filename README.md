@@ -154,7 +154,7 @@ Stages after a run: `reconciled` (its results were written), `in_review` (a chec
 
 `uv run obr reconcile --recheck` checks the stored reads of 8-Ks in review again, without a call (and without the API key). Use it after a fix to the checks or to name matching: each 8-K whose latest read now passes is reconciled, one whose stated date links no stored meeting is set `out_of_scope`, and the rest stay in review with fresh check results. The run's detail keeps the failures that first sent the 8-K to review, across later rechecks. An 8-K whose model refused has no read, so it isn't rechecked; requeue it instead.
 
-`uv run obr reconcile --report [--season YYYY]` prints how many of a season's published, active items have a reconciled outcome. The target is above 98%.
+`uv run obr reconcile --report [--season YYYY]` prints how many of a season's published, active items, at meetings already held, have a reconciled outcome. A director election counts when every nominee has counts from a reconciled 8-K, since a plurality election has no outcome of its own. The target is above 98%.
 
 ### Review
 
