@@ -101,7 +101,7 @@ def test_meeting_with_nothing_found_gets_a_missing_note(
 
     assert notes == {"results_missing": 1}
     assert _notes(conn) == [
-        ("results_missing", "searched 8-K and 8-K/A filed 2026-05-28..2026-06-11", False)
+        ("results_missing", "searched 8-K and 8-K/A filed 2026-05-28..2026-06-10", False)
     ]
 
 
@@ -195,3 +195,43 @@ def test_candidate_without_a_document_is_skipped(conn: psycopg.Connection, tmp_p
     notes = _discover(conn, _with_row({"primaryDocument": ""}), date(2026, 6, 10))
 
     assert notes == {"results_missing": 1}
+
+
+def test_tagged_filings_and_filings_after_the_window_are_left_alone(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _salesforce(conn, tmp_path)
+    tagged = _with_row({"items": "5.02,5.07,9.01"})
+    with tagged.client() as client:
+        # A backfill window ending before the results 8-K: the main pass skips it,
+        # and gap detection mustn't collect it (or note a properly tagged filing).
+        result = discover(conn, client, date(2026, 1, 1), date(2026, 5, 31),
+                          today=date(2026, 11, 29))  # fmt: skip
+
+    assert conn.execute("select 1 from filings where accession = %s", (RESULTS,)).fetchone() is None
+    assert [k for k, _, _ in _notes(conn)] == ["results_missing"]
+    assert _notes(conn)[0][1] == "searched 8-K and 8-K/A filed 2026-05-28..2026-05-31"
+    assert result.notes == {"results_missing": 1}
+
+
+def test_a_mention_split_by_a_line_break_isnt_a_heading() -> None:
+    assert not has_results_heading("as previously reported in\nItem 5.07 of the Current Report")
+    assert not has_results_heading("Exhibit index\nItem 5.07\n99.1 Press release")
+    assert has_results_heading("Item 5.07 Submission of Matters to a Vote of Security Holders.")
+    assert has_results_heading("ITEM 5.07. SUBMISSION OF MATTERS TO A VOTE OF SECURITY HOLDERS")
+    assert has_results_heading("Item 5.07 – Submission of Matters to a Vote")
+
+
+def test_candidate_documents_are_cached(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _salesforce(conn, tmp_path)
+    cache = tmp_path / "cache"
+    first = _edgar(other=OTHER_DOC)
+    with first.client() as client:
+        discover(conn, client, *SEASON, today=date(2026, 6, 10), cache_dir=cache)
+    assert "crm-20260527.htm" in first.requested
+    assert (cache / "candidates" / f"{OTHER}.htm").read_bytes() == OTHER_DOC
+
+    second = _edgar(other=OTHER_DOC)
+    with second.client() as client:
+        discover(conn, client, *SEASON, today=date(2026, 6, 11), cache_dir=cache)
+    assert "crm-20260527.htm" not in second.requested

@@ -198,7 +198,7 @@ To link a new CIK, confirm it from the 8-K12B or the company's filings on EDGAR,
 
 ### Data-quality notes
 
-Discovery trusts EDGAR's form and item tag, which companies don't always set as they file. So, for every stored meeting held at least 7 days ago with no results filing (an 8-K or 8-K/A filed within 30 days after it), `obr discover` reads the company's other 8-Ks and 8-K/As from the 14 days after the meeting and collects any whose text has an "Item 5.07" heading at the start of a line. A mention of Item 5.07 mid-sentence doesn't count, and a candidate whose document EDGAR doesn't have is skipped. Anything collected still goes through every reconcile check.
+Discovery trusts EDGAR's form and item tag, which companies don't always set as they file. So, for every stored meeting held at least 7 days ago with no results filing (an 8-K or 8-K/A filed within 30 days after it), `obr discover` reads the company's untagged 8-Ks and 8-K/As from the 14 days after the meeting (up to `--until` and today) and collects any whose text has the item's heading at the start of a line: "Item 5.07" followed by its title, "Submission of Matters to a Vote". A mention of Item 5.07 elsewhere doesn't count, and a candidate whose document EDGAR doesn't have is skipped. The documents read are cached under `cache/candidates/`, so a meeting still waiting on its results costs no new downloads on later runs. Anything collected still goes through every reconcile check. Gap detection runs inside discovery's one transaction, so an EDGAR refusal late in a run rolls back the whole run; rerun it later.
 
 Each find is recorded in the internal `data_quality_notes` table, which is never public, and counted in the output (`data-quality notes: 1 results_untagged`):
 

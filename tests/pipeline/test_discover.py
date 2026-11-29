@@ -559,7 +559,9 @@ def cli_env(monkeypatch: pytest.MonkeyPatch, role_urls: dict[str, str]) -> CliEn
 def test_cli_prints_counts_and_notices(cli_env: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
     seen: list[tuple[date, date]] = []
 
-    def fake(conn: psycopg.Connection, client: EdgarClient, start: date, end: date) -> Any:
+    def fake(
+        conn: psycopg.Connection, client: EdgarClient, start: date, end: date, **_: object
+    ) -> Any:
         seen.append((start, end))
         notice = SuccessorNotice(7, "XOM", "0002115436", "0001193125-26-291990", date(2026, 7, 1))
         drift = CikDriftNotice(7, "XOM", "0002115436")
@@ -590,7 +592,7 @@ def test_cli_prints_counts_and_notices(cli_env: CliEnv, capsys: pytest.CaptureFi
 def test_cli_exits_nonzero_on_edgar_error(
     cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fake(*_: object) -> DiscoverResult:
+    def fake(*_: object, **__: object) -> DiscoverResult:
         raise EdgarError("EDGAR returned HTTP 503 for https://data.sec.gov/x")
 
     cli_env(fake)

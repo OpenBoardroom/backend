@@ -11,6 +11,7 @@ still without results, is recorded as a data-quality note.
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
 
 import psycopg
 
@@ -26,8 +27,14 @@ WAIT = timedelta(days=7)
 SEARCH = timedelta(days=14)
 # A results filing stored within this long after the meeting counts as found.
 FOUND = timedelta(days=30)
-# The item's heading, at the start of a line; a mention mid-sentence doesn't count.
-_HEADING = re.compile(r"(?im)^\s*item\s*5\.07\b")
+# The item's heading with its title, at the start of a line. A mention
+# mid-sentence doesn't count, nor one a line break or table cell happens to put
+# at a line start ("as reported in<br>Item 5.07 of …"), nor an exhibit index.
+_HEADING = re.compile(
+    r"(?im)^\s*item\s*5\.07\b[\s.:\-–—]*submission\s+of\s+matters\s+to\s+a\s+vote"
+)
+# Tagged 5.07 filings are the normal pass's to keep (it checks membership too).
+_RESULTS_ITEM = "5.07"
 
 
 @dataclass(frozen=True)
@@ -44,7 +51,7 @@ class GapResult:
 
 
 def has_results_heading(text: str) -> bool:
-    """Whether a document's text has an Item 5.07 heading at the start of a line.
+    """Whether a document's text has an Item 5.07 heading, with its title, at a line start.
 
     Args:
         text: Plain text of the document.
@@ -56,9 +63,9 @@ def has_results_heading(text: str) -> bool:
 
 
 def _waiting_meetings(
-    conn: psycopg.Connection, company_id: int, since: date, today: date
+    conn: psycopg.Connection, company_id: int, since: date, until: date
 ) -> list[tuple[int, date]]:
-    """Held meetings (a week or more ago, on or after ``since``) with no results filing."""
+    """Meetings between ``since`` and ``until`` with no results filing."""
     rows = conn.execute(
         """
         select m.id, m.meeting_date from meetings m
@@ -71,7 +78,7 @@ def _waiting_meetings(
           )
         order by m.meeting_date
         """,
-        {"company": company_id, "since": since, "held": today - WAIT, "found": FOUND.days},
+        {"company": company_id, "since": since, "held": until, "found": FOUND.days},
     ).fetchall()
     return [(row[0], row[1]) for row in rows]
 
@@ -106,16 +113,30 @@ def _stored(conn: psycopg.Connection, accession: str) -> bool:
     )
 
 
-def _text(client: EdgarClient, cik: str, row: Row) -> str | None:
-    """The candidate's text, or None when EDGAR doesn't have its document (404)."""
+def _text(client: EdgarClient, cik: str, row: Row, cache_dir: Path | None) -> str | None:
+    """The candidate's text, or None when EDGAR doesn't have its document (404).
+
+    Raw documents are cached under ``cache_dir/candidates`` (handbook: cache raw
+    filings), so a meeting still waiting on its results doesn't download its
+    candidates again on every run.
+    """
     if not row.primary_document:
         return None
+    path = cache_dir / "candidates" / f"{row.accession}.htm" if cache_dir else None
+    if path is not None and path.is_file():
+        return to_text(path.read_bytes())
     try:
-        return to_text(client.document(cik, row.accession, row.primary_document))
+        raw = client.document(cik, row.accession, row.primary_document)
     except EdgarError as error:
         if error.status == 404:
             return None
         raise
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(".part")
+        part.write_bytes(raw)
+        part.replace(path)
+    return to_text(raw)
 
 
 def _count(notes: dict[str, int], kind: str) -> None:
@@ -129,7 +150,9 @@ def find_gaps(
     rows: list[tuple[CikRange, Row]],
     *,
     since: date,
+    until: date,
     today: date,
+    cache_dir: Path | None = None,
 ) -> GapResult:
     """Collect a company's results filings that the item tag leaves out.
 
@@ -140,7 +163,9 @@ def find_gaps(
         rows: Every submissions row read for it, with the CIK range it came from.
         since: The discovery window's first day; earlier meetings aren't searched,
             since their candidates may not be in ``rows``.
-        today: The day of the run.
+        until: The window's last day; no candidate filed after it is read.
+        today: The day of the run; only meetings a week before it are searched.
+        cache_dir: Root of the filing cache, for candidate documents; none when None.
 
     Returns:
         The filings collected and the notes recorded.
@@ -150,19 +175,22 @@ def find_gaps(
     """
     result = GapResult()
     resolve_found(conn, company.company_id)
-    for meeting_id, meeting_date in _waiting_meetings(conn, company.company_id, since, today):
-        last = meeting_date + SEARCH
+    held = min(today - WAIT, until)
+    for meeting_id, meeting_date in _waiting_meetings(conn, company.company_id, since, held):
+        # The search stops at the window's end and at today, and the note says so.
+        last = min(meeting_date + SEARCH, until, today)
         found = False
         for cik_range, row in rows:
             if not (
                 is_results_form(row.form)
+                and _RESULTS_ITEM not in {item.strip() for item in row.items.split(",")}
                 and meeting_date <= row.filed <= last
                 and cik_range.valid_from <= row.filed
                 and (cik_range.valid_to is None or row.filed <= cik_range.valid_to)
                 and not _stored(conn, row.accession)
             ):
                 continue
-            text = _text(client, cik_range.cik, row)
+            text = _text(client, cik_range.cik, row, cache_dir)
             if text is None or not has_results_heading(text):
                 continue
             filing_id = insert_filing(conn, company.company_id, cik_range.cik, row)

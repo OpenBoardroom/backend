@@ -5,6 +5,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import psycopg
@@ -212,6 +213,7 @@ def discover(
     index: str = "sp100",
     *,
     today: date | None = None,
+    cache_dir: Path | None = None,
 ) -> DiscoverResult:
     """Record new filings of the companies covered during `start`..`end`.
 
@@ -236,6 +238,8 @@ def discover(
         end: Last day of the window.
         index: Index whose members are covered.
         today: The day of the run, for gap detection; today when None.
+        cache_dir: Root of the filing cache, where gap detection caches the
+            documents it reads; none when None.
 
     Returns:
         Counts of new and already-stored filings, and any successor and CIK
@@ -303,8 +307,9 @@ def discover(
                 ):  # fmt: skip
                     notes["results_in_amendment"] = notes.get("results_in_amendment", 0) + 1
         gaps = find_gaps(
-            conn, client, company, read, since=start, today=today or datetime.now(UTC).date()
-        )
+            conn, client, company, read, since=start, until=end,
+            today=today or datetime.now(UTC).date(), cache_dir=cache_dir,
+        )  # fmt: skip
         new += len(gaps.collected)
         for kind, count in gaps.notes.items():
             notes[kind] = notes.get(kind, 0) + count
@@ -407,7 +412,7 @@ def _run(args: argparse.Namespace) -> int:
                 )
                 return 0
             assert since is not None and until is not None  # checked above
-            result = discover(conn, client, since, until)
+            result = discover(conn, client, since, until, cache_dir=settings.cache_dir)
     except EdgarError as exc:
         print(f"discover failed: {exc}", file=sys.stderr)
         return 1
