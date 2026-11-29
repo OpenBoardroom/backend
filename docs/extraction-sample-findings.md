@@ -290,3 +290,63 @@ The three earlier keyword hits checked: BAC and AMZN mention "withdraw" only in 
 - **UPS:** no changes; its corrected standard was already stored.
 
 v2 costs more per supplement than v1 (about 4.7 cents here, against 2.4), because it sends each item's current values and writes whole corrected values.
+
+## Reconciliation (Plan 4, 2026-11-28)
+
+`obr reconcile` reads each 8-K's Item 5.07 results and matches them to the stored items (spec §6.5, update 2026-11-28). The survey before the plan found, across the 107 fetched 8-Ks for 98 companies: 11 report withheld votes (plurality director elections), 6 a say-on-pay frequency vote, 7 a special meeting, 2 an item not presented, and 1 an amended 8-K. 12 have no stored meeting before them.
+
+**Coverage gap: merger special meetings.** NextEra's 8-K for its 2026-09-03 special meeting reports a merger vote, but that meeting's proxy is a DEFM14A, which discovery doesn't collect. The 8-K links to no stored meeting and is set aside as `out_of_scope`. Every merger or other DEFM14A meeting has the same gap until discovery takes that form **(verify the count in the live run)**.
+
+### First live run
+
+**Steps (2026-11-28).** Local database migrated with `dbmate up` (migration `20261128000001_vote_results`). Then five 8-Ks one at a time, Claude Opus 5.5 at effort `high`, results prompt v1, each with the API key passed from Keychain for that command only:
+
+```sh
+uv run obr reconcile --filing <accession>
+```
+
+| Company | 8-K | Meeting | Result | Rows written |
+|---|---|---|---|---|
+| Apple | `0001140361-26-006577` | 2026-02-24 | reconciled | 13 (5 items, 8 nominees) |
+| JPMorgan | `0000019617-26-000228` | 2026-05-19 | reconciled | 18 (7 items, 11 nominees) |
+| Berkshire | `0001193125-26-212148` | 2026-05-02 | reconciled | 17 (4 items, 13 nominees) |
+| Alphabet | `0001193125-26-267578` | 2026-06-05 | reconciled | 24 (14 items, 10 nominees) |
+| ExxonMobil | `0000034088-26-000078` | 2026-05-27 | reconciled | 18 (6 items, 12 nominees) |
+
+What the run showed:
+
+- **No checks failed.** Every count passed the verbatim check and the row check (counts together, in order, after the nominee's name), and every quote was found.
+- **Stated and computed outcomes agree** on every item where both exist: 23 items across Apple, JPMorgan, and Alphabet, under `shares_present_and_voting`, `shares_present`, and `votes_cast` standards. Nominee outcomes were computed and agree for Apple, JPMorgan, Alphabet, and Exxon.
+- **Exxon and Berkshire state no outcomes** for their proposals, so those outcomes are computed only (Exxon: items 2–4 passed, 5–6 failed; Berkshire: say on pay passed, frequency three years, item 4 failed). Spot-checked against the 8-K text: Exxon's Texas redomiciliation, 2,216,403,048 for and 896,852,562 against (71.2%), passes a majority of votes cast.
+- **Berkshire's director election is a plurality,** so nominee outcomes aren't computed; the 8-K reports For and Withheld (Gregory E. Abel: 431,852 and 3,454, matching the text). Berkshire reports Class A and Class B shares voting together; the counts are as printed. Three nominees named Buffett share a surname, so their rows were checked by position only (the final review's fix-pass ruling); their counts match the text.
+- **Spend:** 28,811 input and 14,381 output tokens, $0.40 at standard rates, about $0.08 per 8-K. Output (mostly thinking) is half of input, much more than the plan assumed, so the remaining 89 linked 8-Ks would cost about **$3.60 batched**, not under $1 **(estimate)**.
+
+**Batch (2026-11-28).** `uv run obr reconcile --submit` set aside the 13 8-Ks with no stored meeting in the 60 days before them (no call) and sent the other 89 as one batch, `msgbatch_019LpTHegypwQbk5RLfLw6Yk`. `uv run obr reconcile --collect`, run every five minutes, found it ended on the second try (about five minutes): **59 reconciled, 30 in review, 0 failed**, 948 result rows. 471,488 input and 249,571 output tokens, **$3.44** at batch rates, close to the revised $3.60 estimate.
+
+The 30 in review, by cause (an 8-K can have more than one, so the rows sum to more than 30):
+
+| Cause | 8-Ks | What it was |
+|---|---|---|
+| Row check couldn't find the nominee's surname | 20 (ABT, AVGO, BKNG, BMY, CAT, COF, CVS, CVX, GEV, GILD, HD, LMT, MO, MRK, PFE, SCHW, USB, V, …) | Our bug: the binding stripped hyphens and apostrophes (Reed-Klages, O’Grady) and took degrees as the surname ("Henry Samueli, Ph.D.") |
+| Nominee names didn't match | 10 (AMGN, COP, COST, IBM, JNJ, LIN, MDT, PG, PM, PFE) | Our matching was too literal: titles (Dr., Mr.), suffixes (CBE, DVM), "Last, First" order (P&G), initials (IBM "M.C. Brown", J&J), a nickname in parentheses (Costco's "Mary Agnes (Maggie) Wilderotter"), a shortened name (Medtronic's "Geoff Martha"), and a shared middle name (PMI's "Bonin Bough" for Brant Bonin Bough) |
+| Zero broker non-votes not printed | 3 (CVS, FDX, MU) | The auditor item has none, and the 8-K says so in words ("There were no broker non-votes for this item"); the model wrote 0 |
+| An item we don't have | 1 (AMZN) | **Correct.** Item 8 is a proposal presented from the floor under the bylaws (a worker-oriented AI advisory council: 49,093 for, 7,888,309,366 against), not in the proxy. Needs a person |
+
+The first three were fixed test-first (commit `0c71ee4`). Re-running the checks offline on the 30 stored reads (no API calls, no writes) passes 29; only Amazon stays in review.
+
+**Season report:** `uv run obr reconcile --report --season 2026` gave 344 of 519 items (66.3%), which counted December meetings not yet held (Tesla, Microsoft, Palo Alto Networks, Cisco). With those left out (commit `60317ef`): **344 of 498 (69.1%)**. Once the 29 are reconciled, the gaps are:
+- Amazon's 8-K (in review for the floor proposal).
+- BNY (2026-04-14) and Salesforce (2026-05-28): no 8-K was discovered within 30 days of the meeting **(verify why)**.
+- Berkshire's plurality director election, which has no item-level outcome to count.
+
+**Recheck (2026-11-28).** `uv run obr reconcile --recheck` (commit `2de062f`, no API call) re-ran the checks on the 30 stored reads: **29 reconciled**, 458 result rows; Amazon stays in review. The 8-Ks now stand at 93 reconciled, 1 in review, 13 out of scope. `uv run obr reconcile --report --season 2026`: **479 of 498 items (96.2%)**, under the 98% target. The 19 items left:
+
+| Items | Why | What would fix it |
+|---|---|---|
+| Amazon 1–7 | Its 8-K is in review for the floor proposal (item 8) | A person decides how to treat a floor proposal; then clear the 8-K |
+| BNY 1–3, Salesforce 1–6 | No 8-K discovered within 30 days of the meeting **(verify why)** | Look for the 8-Ks on EDGAR; a discovery gap if they exist |
+| Berkshire 1, Lowe's 1 | Director elections whose nominees all reconciled, but the item itself has no outcome (Berkshire's is a plurality; Lowe's 8-K states outcomes per nominee only) | Count an election as reconciled when every nominee is; a report definition change |
+| Disney 3 | Say on pay with no stored vote threshold, so no outcome can be computed, and the 8-K states none | `obr review fix ITEM_ID vote_threshold_pct 50` after checking the proxy |
+
+Counting elections by their nominees would make it 481 of 498 (96.6%); the rest need Amazon's decision and the BNY and Salesforce 8-Ks.
+

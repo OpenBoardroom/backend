@@ -21,6 +21,8 @@ SCHEMA_VERSION = "3"
 TEXTS_PROMPT_VERSION = "1"
 # Supplement (DEFA14A) pass: ballot changes only (spec §6.3 item 3); prompt and schema share it.
 SUPPLEMENT_PROMPT_VERSION = "2"
+# Reading 8-K Item 5.07 results (spec §6.5, update 2026-11-28); prompt and schema share it.
+RESULTS_PROMPT_VERSION = "1"
 
 _PROMPTS = files("openboardroom.extract") / "prompts"
 # A closing tag inside the untrusted filing text would end the data block early.
@@ -205,6 +207,65 @@ def validate_supplement(output: object) -> list[str]:
         One ``path: message`` string per schema error; empty when valid.
     """
     found: list[ValidationError] = list(_supplement_validator().iter_errors(cast(Any, output)))  # pyright: ignore[reportUnknownMemberType]
+    return [
+        f"{'/'.join(str(part) for part in error.path) or '<root>'}: {error.message}"
+        for error in sorted(found, key=lambda e: [str(part) for part in e.path])
+    ]
+
+
+def results_prompt() -> str:
+    """Return the system prompt for reading 8-K Item 5.07 results.
+
+    Returns:
+        The contents of ``prompts/results-v{RESULTS_PROMPT_VERSION}.md``.
+    """
+    return (_PROMPTS / f"results-v{RESULTS_PROMPT_VERSION}.md").read_text(encoding="utf-8")
+
+
+def results_schema() -> dict[str, object]:
+    """Return the JSON Schema for an 8-K results read.
+
+    Returns:
+        A fresh copy of ``prompts/results-schema-v{RESULTS_PROMPT_VERSION}.json``.
+    """
+    path = _PROMPTS / f"results-schema-v{RESULTS_PROMPT_VERSION}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@cache
+def _results_validator() -> Draft202012Validator:
+    return Draft202012Validator(results_schema())
+
+
+def results_user_message(text: str, items: list[dict[str, object]]) -> str:
+    r"""Build the user message for one 8-K.
+
+    Args:
+        text: Plain text of the 8-K.
+        items: The meeting's stored items, with their nominees.
+
+    Returns:
+        The items as JSON, then the 8-K last inside ``<filing>`` tags, with
+        ``</filing`` escaped as in ``user_message``.
+    """
+    filing = _CLOSING_TAG.sub(r"<\\/\1", text)
+    return (
+        "The meeting's items as stored from its proxy statement:\n"
+        f"{json.dumps(items, indent=2, ensure_ascii=False, default=str)}\n\n"
+        f"<filing>\n{filing}\n</filing>"
+    )
+
+
+def validate_results(output: object) -> list[str]:
+    """Check an 8-K results read against its schema.
+
+    Args:
+        output: Parsed JSON from the model.
+
+    Returns:
+        One ``path: message`` string per schema error; empty when valid.
+    """
+    found: list[ValidationError] = list(_results_validator().iter_errors(cast(Any, output)))  # pyright: ignore[reportUnknownMemberType]
     return [
         f"{'/'.join(str(part) for part in error.path) or '<root>'}: {error.message}"
         for error in sorted(found, key=lambda e: [str(part) for part in e.path])

@@ -3,7 +3,7 @@
 import argparse
 
 from openboardroom import __version__, companies
-from openboardroom.pipeline import discover, extract_cli, fetch, publish, supplements
+from openboardroom.pipeline import discover, extract_cli, fetch, publish, reconcile, supplements
 from openboardroom.review import cli as review_cli
 
 
@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract_cli.register(subparsers)
     publish.register(subparsers)
     supplements.register(subparsers)
+    reconcile.register(subparsers)
     review_cli.register(subparsers)
     return parser
 

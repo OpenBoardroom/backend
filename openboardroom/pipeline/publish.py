@@ -22,10 +22,13 @@ class PublishResult:
     Attributes:
         filings: Filings moved from ``checked`` to ``published``.
         items: Ballot items whose facts became public.
+        results: Vote results that became public: from reconciled 8-Ks, for
+            published items.
     """
 
     filings: int
     items: int
+    results: int = 0
 
 
 def publish(conn: psycopg.Connection, now: datetime) -> PublishResult:
@@ -51,14 +54,24 @@ def publish(conn: psycopg.Connection, now: datetime) -> PublishResult:
             "and bi.published_at is null",
             (now, ids),
         )
-    return PublishResult(len(ids), items.rowcount)
+        results = conn.execute(
+            """
+            update vote_results vr set published_at = %s
+            from filings f, ballot_items bi
+            where f.id = vr.source_filing_id and f.stage = 'reconciled'
+              and bi.id = vr.ballot_item_id and bi.published_at is not null
+              and vr.published_at is null
+            """,
+            (now,),
+        )
+    return PublishResult(len(ids), items.rowcount, results.rowcount)
 
 
 def _run(args: argparse.Namespace) -> int:
     del args
     with psycopg.connect(database_url_from_env()) as conn:
         result = publish(conn, datetime.now(UTC))
-    print(f"publish: {result.filings} filings, {result.items} items")
+    print(f"publish: {result.filings} filings, {result.items} items, {result.results} results")
     return 0
 
 

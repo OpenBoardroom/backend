@@ -85,8 +85,9 @@ Run them in order:
 4. `uv run obr extract` reads each fetched proxy statement with Claude, checks the result, and advances the filing to `checked`, `in_review`, or `out_of_scope` (see [Extract](#extract)).
 5. `uv run obr publish` makes the facts of every `checked` filing public and advances it to `published`. Texts become public only once a reviewer approves them (see [Review](#review)).
 6. `uv run obr supplements` reads each fetched proxy supplement (DEFA14A) for ballot changes with Claude (see [Supplements](#supplements)).
+7. `uv run obr reconcile` reads each fetched vote-result 8-K with Claude and matches its results to the stored ballot items (see [Reconcile](#reconcile)). Run `obr publish` afterwards to make reconciled results public.
 
-All stages are safe to rerun: discovery skips filings it already has, fetch reuses cached documents, extract and supplements only take filings still at `fetched`, publish only takes filings at `checked`, and a change a supplement already recorded is never recorded twice.
+All stages are safe to rerun: discovery skips filings it already has, fetch reuses cached documents, extract, supplements, and reconcile only take filings still at `fetched`, publish only takes filings at `checked` (and results of `reconciled` 8-Ks not yet public), and a change a supplement already recorded is never recorded twice.
 
 After a change to text conversion, run `uv run obr fetch --reconvert` to rebuild every cached text from its raw document (no downloads). Stages don't change; a filing whose cached document is missing or doesn't match its recorded hash is reported and left as it was.
 
@@ -135,6 +136,26 @@ An automatic change to a published item writes a correction. While a change is p
 
 Stages after a run: `checked` (its changes were recorded, or it changed nothing), `in_review` (a quote or item reference failed, or the model refused), `out_of_scope` (no linked meeting), or still `fetched` (the call failed or the text is missing; after 2 billed failures it needs a person).
 
+### Reconcile
+
+`obr reconcile` sends each fetched 8-K, with the items of the company's latest stored meeting, to Claude, which reads the Item 5.07 results: the meeting date, and per item and nominee the counts and the outcome the company states. It takes the same modes as `extract` (`--filing ACCESSION`, `--limit N`, `--submit`, `--collect`), costs money, and takes the API key the same way. An 8-K with no stored meeting in the 60 days before it is set aside without a call.
+
+Nothing from an 8-K is written unless all of these hold:
+
+- Every count appears word for word in the 8-K (digit-group commas aside), so a number the model invented or read from the wrong column sends the 8-K to review. The one exception is zero broker non-votes, which 8-Ks often state in words ("There were no broker non-votes"); broker non-votes enter no outcome.
+- Each row's counts are printed together, rows come in the order the read gives them, for comes before against, and a nominee's counts follow that nominee's name. This catches counts swapped between columns, rows, or nominees. Surnames are found with accents, dashes, and curly apostrophes folded; a nominee whose surname the 8-K doesn't print at all goes to review.
+- The date quote and each stated outcome's quote are found in the 8-K, and the date quote states the meeting date.
+- A stored meeting is on that date (otherwise the 8-K is `out_of_scope`).
+- Each item and nominee matches a stored one, once, and every active stored item has a result. Nominees match when their surnames agree and their given names are compatible: titles (Dr., Mr.), suffixes and degrees (Jr., CBE, Ph.D.) are ignored, and a shared given or middle name counts (Brant Bonin Bough, Bonin Bough); "Last, First" order is read as "First Last"; an initial matches a name that starts with it; a nickname in parentheses counts; and a shortened first name of at least four letters matches its long form (Geoff, Geoffrey). A shorter nickname (Bob for a stored Bo) goes to review, as do two stored nominees that can't be told apart. A withdrawn item with votes goes to review too.
+- No item already has results from another 8-K (an amendment, say): a person chooses between them. Clearing such an 8-K in review is refused too.
+- Where the outcome can be computed from the counts and the item's stored vote standard, it agrees with the outcome the company states.
+
+Stages after a run: `reconciled` (its results were written), `in_review` (a check or match failed, or the model refused), `out_of_scope` (no stored meeting), or still `fetched` (the call failed or the text is missing; after 2 billed failures it needs a person). Results go public on the next `obr publish`, for items that are published.
+
+`uv run obr reconcile --recheck` checks the stored reads of 8-Ks in review again, without a call (and without the API key). Use it after a fix to the checks or to name matching: each 8-K whose latest read now passes is reconciled, one whose stated date links no stored meeting is set `out_of_scope`, and the rest stay in review with fresh check results. The run's detail keeps the failures that first sent the 8-K to review, across later rechecks. An 8-K whose model refused has no read, so it isn't rechecked; requeue it instead.
+
+`uv run obr reconcile --report [--season YYYY]` prints how many of a season's published, active items have a reconciled outcome. The target is above 98%.
+
 ### Review
 
 A person reviews every filing before its texts are public. Facts publish on passing checks; a filing that failed a check stays `in_review` until a reviewer clears it. Set `OBR_REVIEWER` to your name for these commands. They need the database URL but not the EDGAR User-Agent.
@@ -157,8 +178,8 @@ A typical pass:
 | `uv run obr review reject TEXT_ID --reason R` | Reject a text so `regenerate` rewrites it. A second rejection in a row marks it for writing by hand (use `edit`) |
 | `uv run obr review fix ITEM_ID FIELD VALUE --reason R` | Change one fact of an item: `title`, `type`, `category`, `effect`, `lead_filer`, `representative`, `co_filers`, `board_recommendation`, `vote_base`, `vote_threshold_pct`, `abstentions_count_against`, `vote_standard_text`, `request`, or `status`. `""` means none; separate co-filers with `;`; abstentions take `true` or `false` |
 | `uv run obr review fix-meeting ACCESSION FIELD VALUE --reason R` | Change one fact of a meeting: `kind`, `meeting_date`, `meeting_time`, `format`, `record_date`, or `shares_outstanding`. Dates are `YYYY-MM-DD` |
-| `uv run obr review clear ACCESSION --reason R` | Move an `in_review` filing to `checked` once its facts are right |
-| `uv run obr review requeue ACCESSION --reason R` | Send an `in_review`, `checked`, or `out_of_scope` filing back to extraction (for a missing or extra item). Deletes its extraction rows, including billed runs, so their token counts are lost and the two-failure cap starts over; keeps the review record. Refused once any of its items is published |
+| `uv run obr review clear ACCESSION --reason R` | Move an `in_review` filing to `checked` once its facts are right. For an 8-K, use this when its read is right and the mismatch is ours (a nickname, say): it writes the results that match (leaving out any whose stated and computed outcomes differ), lists the rest in the review record, and moves the 8-K to `reconciled`. Refused when the read failed a count, quote, or schema check, or names a date with no stored meeting |
+| `uv run obr review requeue ACCESSION --reason R` | Send an `in_review`, `checked`, `out_of_scope`, or `reconciled` filing back to extraction (for a missing or extra item, or an 8-K to read again). Deletes its extraction rows, including billed runs, so their token counts are lost and the two-failure cap starts over, and an 8-K's results; keeps the review record. Refused once any of its items or results is published |
 | `uv run obr review apply-change ID --reason R` / `reject-change ID --reason R` | Decide a pending change from a supplement. Applying a nominee change replaces the nominees; an amended fact follows the `fix` rules; an added item is created unpublished with a pending summary, and its filing returns to `checked` so the next `obr publish` publishes it. `review next` offers these after a filing's items |
 | `uv run obr review regenerate [--limit N]` | Rewrite rejected texts with Claude, one call per filing. **Costs money**; pass the API key as for `extract`. A text you edited or requeued while the call ran is left as you changed it and reported |
 

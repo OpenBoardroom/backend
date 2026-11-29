@@ -27,6 +27,9 @@ from anthropic.types.shared import ErrorResponse
 from openboardroom.extract.regex import Candidate
 from openboardroom.extract.spec import (
     output_schema,
+    results_prompt,
+    results_schema,
+    results_user_message,
     supplement_prompt,
     supplement_schema,
     supplement_user_message,
@@ -286,6 +289,32 @@ def supplement_request_params(
     }
 
 
+def results_request_params(
+    settings: LlmSettings, text: str, items: list[dict[str, object]]
+) -> dict[str, object]:
+    """Build the Messages API parameters for reading one 8-K's Item 5.07 results.
+
+    Args:
+        settings: Model settings.
+        text: Plain text of the 8-K.
+        items: The meeting's stored items, with their nominees.
+
+    Returns:
+        Parameters shaped like ``request_params``, for direct and batch calls.
+    """
+    return {
+        "model": settings.model,
+        "max_tokens": settings.max_tokens,
+        "system": results_prompt(),
+        "messages": [{"role": "user", "content": results_user_message(text, items)}],
+        "thinking": {"type": "adaptive"},
+        "output_config": {
+            "effort": settings.effort,
+            "format": {"type": "json_schema", "schema": results_schema()},
+        },
+    }
+
+
 def run_supplement(
     client: anthropic.Anthropic, settings: LlmSettings, text: str, items: list[dict[str, object]]
 ) -> Outcome:
@@ -301,6 +330,19 @@ def run_supplement(
         The outcome, as from ``run_direct``.
     """
     return _stream(client, supplement_request_params(settings, text, items))
+
+
+def run_params(client: anthropic.Anthropic, params: dict[str, object]) -> Outcome:
+    """Make one streamed call with prepared parameters and the refusal fallback.
+
+    Args:
+        client: An Anthropic client.
+        params: Request parameters, as a ``*_request_params`` function builds them.
+
+    Returns:
+        The outcome, as from ``run_direct``.
+    """
+    return _stream(client, params)
 
 
 def _stream(client: anthropic.Anthropic, request: dict[str, object]) -> Outcome:

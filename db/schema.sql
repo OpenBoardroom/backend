@@ -592,13 +592,20 @@ CREATE TABLE public.vote_results (
     outcome text,
     source_filing_id bigint NOT NULL,
     published_at timestamp with time zone,
+    votes_withheld bigint,
+    computed_outcome text,
+    outcome_quote text,
+    extraction_run_id bigint,
     CONSTRAINT vote_results_abstentions_check CHECK ((abstentions >= 0)),
     CONSTRAINT vote_results_broker_non_votes_check CHECK ((broker_non_votes >= 0)),
+    CONSTRAINT vote_results_computed_outcome_check CHECK ((computed_outcome = ANY (ARRAY['passed'::text, 'failed'::text, 'elected'::text, 'not_elected'::text, 'one_year'::text, 'two_years'::text, 'three_years'::text, 'not_presented'::text]))),
+    CONSTRAINT vote_results_outcome_check CHECK ((outcome = ANY (ARRAY['passed'::text, 'failed'::text, 'elected'::text, 'not_elected'::text, 'one_year'::text, 'two_years'::text, 'three_years'::text, 'not_presented'::text]))),
     CONSTRAINT vote_results_votes_against_check CHECK ((votes_against >= 0)),
     CONSTRAINT vote_results_votes_for_check CHECK ((votes_for >= 0)),
     CONSTRAINT vote_results_votes_one_year_check CHECK ((votes_one_year >= 0)),
     CONSTRAINT vote_results_votes_three_years_check CHECK ((votes_three_years >= 0)),
-    CONSTRAINT vote_results_votes_two_years_check CHECK ((votes_two_years >= 0))
+    CONSTRAINT vote_results_votes_two_years_check CHECK ((votes_two_years >= 0)),
+    CONSTRAINT vote_results_votes_withheld_check CHECK ((votes_withheld >= 0))
 );
 
 
@@ -621,7 +628,9 @@ CREATE VIEW public.published_vote_results WITH (security_barrier='true') AS
     vr.votes_three_years,
     vr.outcome,
     f.source_url,
-    vr.published_at
+    vr.published_at,
+    vr.votes_withheld,
+    vr.outcome_quote
    FROM (((public.vote_results vr
      JOIN public.ballot_items bi ON ((bi.id = vr.ballot_item_id)))
      JOIN public.filings f ON ((f.id = vr.source_filing_id)))
@@ -1154,6 +1163,14 @@ ALTER TABLE ONLY public.vote_results
 
 
 --
+-- Name: vote_results vote_results_extraction_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.vote_results
+    ADD CONSTRAINT vote_results_extraction_run_id_fkey FOREIGN KEY (extraction_run_id) REFERENCES public.extraction_runs(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: vote_results vote_results_nominee_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1190,4 +1207,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261122000001'),
     ('20261124000001'),
     ('20261125000001'),
-    ('20261125000002');
+    ('20261125000002'),
+    ('20261128000001');
