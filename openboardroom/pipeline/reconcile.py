@@ -67,7 +67,7 @@ class Report:
     """A season's reconciliation rate (spec §9; the target is above 98%).
 
     Attributes:
-        items: Published, active ballot items at meetings held that year.
+        items: Published, active ballot items at meetings held that year, up to today.
         reconciled: Those with an outcome (stated or computed) from a reconciled 8-K.
         rate: ``reconciled / items``, or 0 when there are no items.
     """
@@ -206,12 +206,16 @@ def run(
     return ReconcileResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
 
 
-def report(conn: psycopg.Connection, season: int) -> Report:
+def report(conn: psycopg.Connection, season: int, *, today: date | None = None) -> Report:
     """The share of a season's published items whose results reconciled.
+
+    Only meetings already held count: a meeting later in the year has no
+    results yet.
 
     Args:
         conn: Database connection.
         season: The calendar year the meetings were held in.
+        today: Meetings after this day are left out; today when None.
 
     Returns:
         The counts and the rate.
@@ -228,9 +232,9 @@ def report(conn: psycopg.Connection, season: int) -> Report:
         from ballot_items bi
         join meetings m on m.id = bi.meeting_id
         where bi.published_at is not null and bi.status = 'active'
-          and m.meeting_date >= %s and m.meeting_date < %s
+          and m.meeting_date >= %s and m.meeting_date < %s and m.meeting_date <= %s
         """,
-        (date(season, 1, 1), date(season + 1, 1, 1)),
+        (date(season, 1, 1), date(season + 1, 1, 1), today or datetime.now(UTC).date()),
     ).fetchone()
     items, reconciled = row if row else (0, 0)
     return Report(items, reconciled, reconciled / items if items else 0.0)

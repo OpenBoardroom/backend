@@ -1,6 +1,7 @@
 """Tests for the reconcile stage: direct, submit, collect, and the season report."""
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -260,3 +261,13 @@ def test_results_already_stored_from_another_8k_go_to_review(
         "select detail from check_results where not passed and check_name = 'consistency'"
     ).fetchone()
     assert detail == ("item 2 already has results from 0001140361-26-006500",)
+
+
+def test_report_leaves_out_meetings_not_yet_held(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _setup(conn, tmp_path)
+    run(conn, mock_client(Recorder(stream_response(_message(apple())))), SETTINGS, tmp_path,
+        mode="direct")  # fmt: skip
+    conn.execute("update meetings set meeting_date = '2026-12-30'")
+
+    assert report(conn, 2026, today=date(2026, 11, 28)) == Report(items=0, reconciled=0, rate=0.0)
+    assert report(conn, 2026, today=date(2026, 12, 31)) == Report(items=5, reconciled=5, rate=1.0)
