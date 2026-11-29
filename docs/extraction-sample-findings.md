@@ -352,3 +352,24 @@ Counting elections by their nominees would make it 481 of 498 (96.6%); the rest 
 
 **Elections counted by nominees, and publication (2026-11-28).** At Quinn's call, the report now counts a director election as reconciled when every stored nominee has counts from a reconciled 8-K. This covers Berkshire's plurality election and Lowe's per-nominee outcomes: **481 of 498 (96.6%)**. Then `uv run obr publish` made **1,421 of 1,496** result rows public (`published_vote_results`, as `web_ro`: 1,421). The other 75 belong to IBM, PepsiCo, Texas Instruments, and Visa, whose proxies are still in review (hand-counted ballots), so their items and results wait. The 17 items still unreconciled: Amazon 1–7 (floor proposal), BNY 1–3 and Salesforce 1–6 (no 8-K discovered), Disney 3 (no stored threshold).
 
+## Discovery gaps (BR-34, 2026-11-29)
+
+Two 2026 results filings had been missed because discovery trusted EDGAR's index (OpenBoardroom/architecture#34):
+- **BNY** filed its results in 8-K/A `0001193125-26-161599`, an amendment to an unrelated December 2025 8-K. Its explanatory note says it "also includes additional disclosure under Item 5.07". Discovery only took form `8-K`.
+- **Salesforce** filed them in 8-K `0001108524-26-000131` under an Item 5.07 heading, but tagged the filing `5.02,9.01`.
+
+**Steps:**
+1. Applied migration `20261129000001_results_forms_and_notes` locally.
+2. Ran `uv run obr discover --since 2026-01-01 --until 2026-11-29` (EDGAR only, about 15 seconds). It reported 7 new and 354 existing filings, and `data-quality notes: 1 results_in_amendment, 1 results_untagged`.
+   - BNY: `results_in_amendment`, "form 8-K/A; EDGAR item tag 5.02,5.07".
+   - Salesforce: `results_untagged`, "Item 5.07 heading in the document; EDGAR item tag 5.02,9.01".
+   - No `results_missing` notes: every other held 2026 meeting has a results filing.
+   - The other 5 new filings are proxies and supplements filed since the last run: Micron's and Intuit's DEF 14A and DEFA14A for their 2027 meetings, and a Tesla DEFA14A. They are fetched but not yet extracted.
+3. Ran `uv run obr fetch`: 7 fetched.
+4. Ran `uv run obr reconcile --filing` for each:
+   - BNY reconciled, 14 rows.
+   - Salesforce reconciled, 19 rows. Its 8-K states no outcomes; the computed ones are items 2–5 passed and item 6 failed.
+   - 10,352 input and 4,603 output tokens, **$0.13** at standard rates (above the $0.08 estimate).
+5. Ran `uv run obr publish`: 33 results. Every stored result is public (1,547 of 1,547).
+6. Ran `uv run obr reconcile --report --season 2026`: **523 of 524 items (99.8%)**. Only Disney 3 is left, whose proxy states no threshold.
+
