@@ -373,3 +373,11 @@ Two 2026 results filings had been missed because discovery trusted EDGAR's index
 5. Ran `uv run obr publish`: 33 results. Every stored result is public (1,547 of 1,547).
 6. Ran `uv run obr reconcile --report --season 2026`: **523 of 524 items (99.8%)**. Only Disney 3 is left, whose proxy states no threshold.
 
+**Review decisions and publication (2026-11-29, Quinn).**
+- **IBM, PepsiCo, Texas Instruments, Visa proxies cleared** (reviews 72–75). Each had failed the count check ("8 items for 4 candidates" and similar), so its ballot had been hand-checked. Their 8-Ks then reconciled against the stored ballots with every item matched and none extra (IBM 8/8, PepsiCo 6/6, TI 4/4, Visa 8/8), which confirms the item lists.
+- **Amazon's 8-K cleared** (review 76), with items 1–7 written. Item 8 is a floor proposal presented under the bylaws (a worker-oriented AI advisory council), not in the proxy. It is left out and listed in the review's `left_out`; floor proposals are OpenBoardroom/architecture#33.
+- **`uv run obr publish`:** 4 filings, 26 items, 93 results. Every stored result is now public (1,514 of 1,514).
+- **`uv run obr reconcile --report --season 2026`:** **514 of 524 items (98.1%)**, above the target. The 10 left:
+  - BNY 1–3 and Salesforce 1–6. Their results came as an 8-K/A and as an 8-K whose 5.07 isn't in EDGAR's item tag (OpenBoardroom/architecture#34).
+  - Disney 3. The proxy states no threshold for say on pay ("Abstentions … will therefore have the effect of a negative vote" is all it says), so no outcome is computed. Left as is on purpose: a threshold of 50 would be our inference, not a fact from the filing.
+
