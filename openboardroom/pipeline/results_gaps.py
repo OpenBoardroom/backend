@@ -76,8 +76,13 @@ def _waiting_meetings(
     return [(row[0], row[1]) for row in rows]
 
 
-def _resolve_found(conn: psycopg.Connection, company_id: int) -> None:
-    """Resolve missing-results notes for meetings whose results filing is now stored."""
+def resolve_found(conn: psycopg.Connection, company_id: int) -> None:
+    """Resolve missing-results notes for meetings whose results filing is now stored.
+
+    Args:
+        conn: Connection with write access.
+        company_id: The company.
+    """
     rows = conn.execute(
         """
         select n.meeting_id from data_quality_notes n join meetings m on m.id = n.meeting_id
@@ -144,7 +149,7 @@ def find_gaps(
         EdgarError: When EDGAR refuses or can't be reached (a 404 skips the candidate).
     """
     result = GapResult()
-    _resolve_found(conn, company.company_id)
+    resolve_found(conn, company.company_id)
     for meeting_id, meeting_date in _waiting_meetings(conn, company.company_id, since, today):
         last = meeting_date + SEARCH
         found = False

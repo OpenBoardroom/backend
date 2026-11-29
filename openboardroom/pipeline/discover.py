@@ -5,7 +5,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import psycopg
 
@@ -18,7 +18,7 @@ from openboardroom.companies import (
 from openboardroom.config import Settings
 from openboardroom.edgar import EdgarClient, EdgarError
 from openboardroom.pipeline.edgar_rows import Row, insert_filing, is_results_form
-from openboardroom.pipeline.results_gaps import find_gaps
+from openboardroom.pipeline.results_gaps import find_gaps, resolve_found
 from openboardroom.quality.notes import record_note
 
 PROXY_FORMS = ("DEF 14A", "DEFA14A")
@@ -313,15 +313,111 @@ def discover(
     )
 
 
+class DiscoverError(ValueError):
+    """Raised when a filing can't be added by hand."""
+
+
+@dataclass(frozen=True)
+class AddResult:
+    """What adding a filing by hand did.
+
+    Attributes:
+        status: ``added``, or ``already_stored`` when discovery already has it.
+        note: Whether a ``results_untagged`` note was recorded (5.07 isn't tagged).
+    """
+
+    status: Literal["added", "already_stored"]
+    note: bool
+
+
+def add_filing(
+    conn: psycopg.Connection, client: EdgarClient, accession: str, ticker: str
+) -> AddResult:
+    """Add one results filing by accession, however EDGAR tags it (BR-34's fallback).
+
+    For a 5.07 that neither the item tag nor gap detection finds. The caller commits.
+
+    Args:
+        conn: Connection with write access.
+        client: EDGAR client.
+        accession: The filing's accession number.
+        ticker: The covered company that filed it.
+
+    Returns:
+        Whether it was added, and whether an untagged-results note was recorded.
+
+    Raises:
+        DiscoverError: When the company isn't covered, the accession isn't in its
+            EDGAR submissions, or the filing isn't an 8-K or 8-K/A.
+        EdgarError: When EDGAR fails.
+    """
+    company = conn.execute(
+        "select id from companies where upper(ticker) = upper(%s)", (ticker,)
+    ).fetchone()
+    if company is None:
+        raise DiscoverError(f"{ticker} isn't a covered company")
+    ciks = conn.execute(
+        "select cik from company_ciks where company_id = %s order by valid_from", (company[0],)
+    ).fetchall()
+    # date.min reads every page: a manual add may name an old filing.
+    found = next(
+        ((cik, row) for (cik,) in ciks for row in _submissions(client, cik, date.min)
+         if row.accession == accession),
+        None,
+    )  # fmt: skip
+    if found is None:
+        raise DiscoverError(f"{accession} isn't in {ticker}'s EDGAR submissions")
+    cik, row = found
+    if not is_results_form(row.form):
+        raise DiscoverError(f"{accession} is a {row.form}, not an 8-K or 8-K/A")
+    filing_id = insert_filing(conn, company[0], cik, row)
+    if filing_id is None:
+        return AddResult("already_stored", note=False)
+    tag = row.items or "(none)"
+    note = RESULTS_ITEM not in {item.strip() for item in row.items.split(",")}
+    if note:
+        record_note(conn, "results_untagged", company[0],
+                    f"added by hand; EDGAR item tag {tag}", filing_id=filing_id)  # fmt: skip
+    if row.form == "8-K/A":
+        record_note(conn, "results_in_amendment", company[0],
+                    f"form 8-K/A; EDGAR item tag {tag}", filing_id=filing_id)  # fmt: skip
+    resolve_found(conn, company[0])
+    return AddResult("added", note=note)
+
+
 def _run(args: argparse.Namespace) -> int:
+    filing: str | None = args.filing
+    company: str | None = args.company
+    since: date | None = args.since
+    until: date | None = args.until
+    if filing is not None:
+        if company is None:
+            args.parser.error("--filing needs --company TICKER")
+    elif since is None or until is None:
+        args.parser.error("--since and --until are required (or --filing with --company)")
     settings = Settings.from_env()
     try:
         with EdgarClient(settings) as client, psycopg.connect(settings.database_url) as conn:
-            result = discover(conn, client, args.since, args.until)
+            if filing is not None and company is not None:
+                added = add_filing(conn, client, filing, company)
+                print(
+                    f"discover: added {filing} for {company}"
+                    if added.status == "added"
+                    else f"discover: {filing} is already stored"
+                )
+                return 0
+            assert since is not None and until is not None  # checked above
+            result = discover(conn, client, since, until)
     except EdgarError as exc:
         print(f"discover failed: {exc}", file=sys.stderr)
         return 1
+    except DiscoverError as exc:
+        print(f"discover: {exc}", file=sys.stderr)
+        return 1
     print(f"discover: {result.new} new, {result.existing} existing")
+    if result.notes:
+        found = ", ".join(f"{count} {kind}" for kind, count in sorted(result.notes.items()))
+        print(f"data-quality notes: {found}")
     for notice in result.successor_notices:
         print(
             f"covered company {notice.ticker} (CIK {notice.cik}) filed an 8-K12B on "
@@ -345,10 +441,12 @@ def register(subparsers: SubParsers) -> None:
         subparsers: The object returned by the top-level `add_subparsers`.
     """
     parser = subparsers.add_parser("discover", help="Find new filings on EDGAR.")
+    parser.add_argument("--since", type=date.fromisoformat, help="First day (YYYY-MM-DD).")
+    parser.add_argument("--until", type=date.fromisoformat, help="Last day (YYYY-MM-DD).")
     parser.add_argument(
-        "--since", type=date.fromisoformat, required=True, help="First day (YYYY-MM-DD)."
+        "--filing",
+        metavar="ACCESSION",
+        help="add one 8-K or 8-K/A by accession, however EDGAR tags it (needs --company)",
     )
-    parser.add_argument(
-        "--until", type=date.fromisoformat, required=True, help="Last day (YYYY-MM-DD)."
-    )
-    parser.set_defaults(func=_run)
+    parser.add_argument("--company", metavar="TICKER", help="the company that filed --filing")
+    parser.set_defaults(func=_run, parser=parser)

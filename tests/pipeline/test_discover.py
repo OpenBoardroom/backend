@@ -642,3 +642,104 @@ def test_amendment_without_507_is_ignored(conn: psycopg.Connection, tmp_path: Pa
     run(conn, FakeEdgar({"CIK0001390777.json": submissions}), *SEASON)
 
     assert BNY_AMENDMENT not in {r[2] for r in stored(conn)}
+
+
+CRM_RESULTS = "0001108524-26-000131"
+
+
+def crm_only(tmp_path: Path) -> Path:
+    path = tmp_path / "companies_crm.csv"
+    path.write_text(HEADER + '0001108524,CRM,"Salesforce, Inc.",sp100,2026-01-01,,false\n')
+    return path
+
+
+def test_add_filing_by_hand(conn: psycopg.Connection, tmp_path: Path) -> None:
+    from openboardroom.pipeline.discover import AddResult, add_filing
+
+    sync_companies(conn, crm_only(tmp_path))
+    edgar = FakeEdgar({"CIK0001108524.json": load("submissions_crm.json")})
+
+    with edgar.client() as client:
+        first = add_filing(conn, client, CRM_RESULTS, "CRM")
+        second = add_filing(conn, client, CRM_RESULTS, "CRM")
+
+    assert first == AddResult("added", note=True)
+    assert second == AddResult("already_stored", note=False)
+    assert conn.execute(
+        "select form, stage from filings where accession = %s", (CRM_RESULTS,)
+    ).fetchone() == ("8-K", "discovered")
+    evidence = conn.execute("select evidence from data_quality_notes").fetchone()
+    assert evidence is not None
+    assert evidence[0].startswith("added by hand") and "5.02,9.01" in evidence[0]
+
+
+def test_add_filing_refuses(conn: psycopg.Connection, tmp_path: Path) -> None:
+    from openboardroom.pipeline.discover import DiscoverError, add_filing
+
+    sync_companies(conn, crm_only(tmp_path))
+    edgar = FakeEdgar({"CIK0001108524.json": load("submissions_crm.json")})
+
+    with edgar.client() as client:
+        with pytest.raises(DiscoverError, match="isn't in CRM's EDGAR submissions"):
+            add_filing(conn, client, "0000000000-26-000001", "CRM")
+        with pytest.raises(DiscoverError, match="not an 8-K or 8-K/A"):
+            add_filing(conn, client, "0001108524-26-000086", "CRM")  # a DEFA14A
+        with pytest.raises(DiscoverError, match="isn't a covered company"):
+            add_filing(conn, client, CRM_RESULTS, "NOPE")
+
+
+def test_cli_filing_mode_and_note_lines(
+    cli_env: CliEnv, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from openboardroom.pipeline.discover import AddResult
+
+    def fake_discover(*_: object, **__: object) -> DiscoverResult:
+        return DiscoverResult(new=1, existing=0, notes={"results_untagged": 1})
+
+    def fake_add(conn: object, client: object, accession: str, ticker: str) -> AddResult:
+        return AddResult("added", note=True)
+
+    cli_env(fake_discover)
+    monkeypatch.setattr("openboardroom.pipeline.discover.add_filing", fake_add)
+
+    assert main(["discover", "--filing", CRM_RESULTS, "--company", "CRM"]) == 0
+    assert f"discover: added {CRM_RESULTS} for CRM" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["discover", "--filing", CRM_RESULTS])
+    with pytest.raises(SystemExit):
+        main(["discover", "--since", "2026-01-01"])
+
+    assert main(["discover", "--since", "2026-01-01", "--until", "2026-12-31"]) == 0
+    assert "data-quality notes: 1 results_untagged" in capsys.readouterr().out
+
+
+def test_add_a_tagged_amendment_by_hand(conn: psycopg.Connection, tmp_path: Path) -> None:
+    from openboardroom.pipeline.discover import AddResult, add_filing
+
+    sync_companies(conn, bny_only(tmp_path))
+    edgar = FakeEdgar({"CIK0001390777.json": load("submissions_bny.json")})
+
+    with edgar.client() as client:
+        assert add_filing(conn, client, BNY_AMENDMENT, "BNY") == AddResult("added", note=False)
+
+    assert [k for (k,) in conn.execute("select kind from data_quality_notes").fetchall()] == [
+        "results_in_amendment"
+    ]
+
+
+def test_cli_reports_a_refused_filing(
+    cli_env: CliEnv, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from openboardroom.pipeline.discover import DiscoverError
+
+    def fake_add(*_: object) -> object:
+        raise DiscoverError("NOPE isn't a covered company")
+
+    def fake_discover(*_: object, **__: object) -> DiscoverResult:
+        return DiscoverResult(new=0, existing=0)
+
+    cli_env(fake_discover)
+    monkeypatch.setattr("openboardroom.pipeline.discover.add_filing", fake_add)
+
+    assert main(["discover", "--filing", CRM_RESULTS, "--company", "NOPE"]) == 1
+    assert "discover: NOPE isn't a covered company" in capsys.readouterr().err
