@@ -412,3 +412,43 @@ def test_report_counts_an_election_by_its_nominees(
         "(select id from nominees where name = 'Tim Cook')"
     )
     assert report(conn, 2026) == Report(items=5, reconciled=4, rate=0.8)
+
+
+def test_reconcile_reads_an_amendment(conn: psycopg.Connection, tmp_path: Path) -> None:
+    filing_id = _setup(conn, tmp_path)
+    conn.execute("update filings set form = '8-K/A' where id = %s", (filing_id,))
+
+    result = run(
+        conn, mock_client(Recorder(stream_response(_message(apple())))), SETTINGS, tmp_path,
+        mode="direct",
+    )  # fmt: skip
+
+    assert result == ReconcileResult(reconciled=1, results=13)
+
+
+def test_amendment_for_reconciled_items_goes_to_review(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _setup(conn, tmp_path)
+    run(conn, mock_client(Recorder(stream_response(_message(apple())))), SETTINGS, tmp_path,
+        mode="direct")  # fmt: skip
+    before = conn.execute("select * from vote_results order by id").fetchall()
+    amendment = "0001140361-26-006999"
+    filing_id = add_8k(conn, amendment, "2026-02-26")
+    conn.execute("update filings set form = '8-K/A' where id = %s", (filing_id,))
+    (tmp_path / f"{amendment}.txt").write_text(TEXT, encoding="utf-8")
+
+    result = run(
+        conn, mock_client(Recorder(stream_response(_message(apple())))), SETTINGS, tmp_path,
+        mode="direct",
+    )  # fmt: skip
+
+    assert result.in_review == 1
+    detail = conn.execute(
+        "select cr.detail from check_results cr "
+        "join extraction_runs r on r.id = cr.extraction_run_id "
+        "where r.filing_id = %s and not cr.passed",
+        (filing_id,),
+    ).fetchone()
+    assert detail is not None and "already has results from 0001140361-26-006577" in detail[0]
+    assert conn.execute("select * from vote_results order by id").fetchall() == before

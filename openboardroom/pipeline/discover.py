@@ -4,8 +4,9 @@ import argparse
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, cast
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal, cast
 
 import psycopg
 
@@ -16,10 +17,12 @@ from openboardroom.companies import (
     covered_companies,
 )
 from openboardroom.config import Settings
-from openboardroom.edgar import EdgarClient, EdgarError, document_url
+from openboardroom.edgar import EdgarClient, EdgarError
+from openboardroom.pipeline.edgar_rows import Row, insert_filing, is_results_form
+from openboardroom.pipeline.results_gaps import find_gaps, resolve_found
+from openboardroom.quality.notes import record_note
 
 PROXY_FORMS = ("DEF 14A", "DEFA14A")
-RESULTS_FORM = "8-K"
 # Item 5.07 of Form 8-K: Submission of Matters to a Vote of Security Holders.
 RESULTS_ITEM = "5.07"
 # Membership is judged at the meeting date (spec §4), which isn't known until
@@ -85,21 +88,14 @@ class DiscoverResult:
         successor_notices: 8-K12B filings seen, which are reported, not stored.
         cik_drift: Covered companies whose ticker EDGAR maps to an unlinked CIK,
             or doesn't list.
+        notes: New data-quality notes, counted by kind (see ``quality.notes``).
     """
 
     new: int
     existing: int
     successor_notices: list[SuccessorNotice] = field(default_factory=lambda: [])
     cik_drift: list[CikDriftNotice] = field(default_factory=lambda: [])
-
-
-@dataclass(frozen=True)
-class _Row:
-    form: str
-    filed: date
-    accession: str
-    primary_document: str | None
-    items: str
+    notes: dict[str, int] = field(default_factory=lambda: {})
 
 
 def _within(day: date, first: date, last: date | None) -> bool:
@@ -136,7 +132,7 @@ def _document_name(raw: object) -> str | None:
     return name or None
 
 
-def _rows(table: Mapping[str, Any], cik: str, source: str) -> list[_Row]:
+def _rows(table: Mapping[str, Any], cik: str, source: str) -> list[Row]:
     """Zip EDGAR's parallel arrays into rows, refusing arrays that don't line up."""
     columns: dict[str, list[Any]] = {}
     for name in FIELDS:
@@ -148,7 +144,7 @@ def _rows(table: Mapping[str, Any], cik: str, source: str) -> list[_Row]:
     if len(set(lengths.values())) > 1:
         raise EdgarError(f"CIK {cik} ({source}): filing arrays differ in length {lengths}")
     return [
-        _Row(
+        Row(
             form=str(form),
             filed=_parse_date(filed, cik, source),
             accession=str(accession),
@@ -167,7 +163,7 @@ def _object(value: object, cik: str, path: str) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
-def _submissions(client: EdgarClient, cik: str, start: date) -> list[_Row]:
+def _submissions(client: EdgarClient, cik: str, start: date) -> list[Row]:
     """Read a CIK's recent filings, plus any older pages that reach back to `start`."""
     filings = _object(client.submissions(cik).get("filings"), cik, "filings")
     rows = _rows(_object(filings.get("recent"), cik, "filings.recent"), cik, "filings.recent")
@@ -202,11 +198,11 @@ def _edgar_ciks_by_ticker(client: EdgarClient) -> dict[str, str]:
     return ciks
 
 
-def _is_kept(row: _Row) -> bool:
+def _is_kept(row: Row) -> bool:
     if row.form in PROXY_FORMS:
         return True
     items = {item.strip() for item in row.items.split(",")}
-    return row.form == RESULTS_FORM and RESULTS_ITEM in items
+    return is_results_form(row.form) and RESULTS_ITEM in items
 
 
 def discover(
@@ -215,11 +211,14 @@ def discover(
     start: date,
     end: date,
     index: str = "sp100",
+    *,
+    today: date | None = None,
+    cache_dir: Path | None = None,
 ) -> DiscoverResult:
     """Record new filings of the companies covered during `start`..`end`.
 
     Every CIK range of each covered company is polled. A DEF 14A, DEFA14A, or
-    8-K listing item 5.07 is kept only if its filing date is inside the window
+    8-K or 8-K/A listing item 5.07 is kept only if its filing date is inside the window
     and inside the range of the CIK it was filed under, and one of the
     company's memberships (not just their merged span) overlaps
     [filed - `MEMBERSHIP_LOOKBACK`, filed + `MEMBERSHIP_LOOKAHEAD`]. Companies
@@ -228,7 +227,9 @@ def discover(
     8-K12B filings dated inside the window are returned as successor notices
     and never stored. EDGAR's ticker file is read once: a covered company
     whose ticker maps to a CIK it doesn't have, or is missing, is returned as
-    a CIK drift notice. The caller commits.
+    a CIK drift notice. A results 8-K/A gets a ``results_in_amendment``
+    data-quality note. Then, per company, results the item tag leaves out
+    are looked for (``results_gaps.find_gaps``). The caller commits.
 
     Args:
         conn: Connection with write access.
@@ -236,6 +237,9 @@ def discover(
         start: First day of the window.
         end: Last day of the window.
         index: Index whose members are covered.
+        today: The day of the run, for gap detection; today when None.
+        cache_dir: Root of the filing cache, where gap detection caches the
+            documents it reads; none when None.
 
     Returns:
         Counts of new and already-stored filings, and any successor and CIK
@@ -245,6 +249,7 @@ def discover(
         EdgarError: If EDGAR fails or returns submissions that can't be read.
     """
     new = existing = 0
+    notes: dict[str, int] = {}
     notices: list[SuccessorNotice] = []
     drift: list[CikDriftNotice] = []
     edgar_ciks = _edgar_ciks_by_ticker(client)
@@ -265,8 +270,11 @@ def discover(
             drift.append(CikDriftNotice(company.company_id, company.ticker, edgar_cik))
         # covered_companies listed the CIKs in use over the widened dates; a
         # filing must be inside the real window, so poll only those used in it.
+        read: list[tuple[CikRange, Row]] = []
         for cik_range in (c for c in company.ciks if _overlaps(c, start, end)):
-            for row in _submissions(client, cik_range.cik, start):
+            submissions = _submissions(client, cik_range.cik, start)
+            read += [(cik_range, row) for row in submissions]
+            for row in submissions:
                 if not _within(row.filed, start, end):
                     continue
                 if row.form == SUCCESSOR_FORM:
@@ -288,44 +296,133 @@ def discover(
                     and any(_could_cover_meeting(row.filed, m) for m in company.memberships)
                 ):
                     continue
-                inserted = conn.execute(
-                    """
-                    insert into filings
-                        (accession, company_id, cik, form, filed_at, source_url, primary_document)
-                    values (%s, %s, %s, %s, %s, %s, %s)
-                    on conflict (accession) do nothing
-                    returning id
-                    """,
-                    (
-                        row.accession,
-                        company.company_id,
-                        cik_range.cik,
-                        row.form,
-                        # EDGAR gives a date only; midnight UTC keeps filed_at::date
-                        # equal to it whatever the session time zone.
-                        datetime.combine(row.filed, time(), tzinfo=UTC),
-                        # Without a primary document this is the filing's directory,
-                        # still a valid link to its source.
-                        document_url(cik_range.cik, row.accession, row.primary_document or ""),
-                        row.primary_document,
-                    ),
-                ).fetchone()
-                if inserted is None:
+                filing_id = insert_filing(conn, company.company_id, cik_range.cik, row)
+                if filing_id is None:
                     existing += 1
-                else:
-                    new += 1
-    return DiscoverResult(new=new, existing=existing, successor_notices=notices, cik_drift=drift)
+                    continue
+                new += 1
+                if row.form == "8-K/A" and record_note(
+                    conn, "results_in_amendment", company.company_id,
+                    f"form 8-K/A; EDGAR item tag {row.items}", filing_id=filing_id,
+                ):  # fmt: skip
+                    notes["results_in_amendment"] = notes.get("results_in_amendment", 0) + 1
+        gaps = find_gaps(
+            conn, client, company, read, since=start, until=end,
+            today=today or datetime.now(UTC).date(), cache_dir=cache_dir,
+        )  # fmt: skip
+        new += len(gaps.collected)
+        for kind, count in gaps.notes.items():
+            notes[kind] = notes.get(kind, 0) + count
+    return DiscoverResult(
+        new=new, existing=existing, successor_notices=notices, cik_drift=drift, notes=notes
+    )
+
+
+class DiscoverError(ValueError):
+    """Raised when a filing can't be added by hand."""
+
+
+@dataclass(frozen=True)
+class AddResult:
+    """What adding a filing by hand did.
+
+    Attributes:
+        status: ``added``, or ``already_stored`` when discovery already has it.
+        note: Whether a ``results_untagged`` note was recorded (5.07 isn't tagged).
+    """
+
+    status: Literal["added", "already_stored"]
+    note: bool
+
+
+def add_filing(
+    conn: psycopg.Connection, client: EdgarClient, accession: str, ticker: str
+) -> AddResult:
+    """Add one results filing by accession, however EDGAR tags it (BR-34's fallback).
+
+    For a 5.07 that neither the item tag nor gap detection finds. The caller commits.
+
+    Args:
+        conn: Connection with write access.
+        client: EDGAR client.
+        accession: The filing's accession number.
+        ticker: The covered company that filed it.
+
+    Returns:
+        Whether it was added, and whether an untagged-results note was recorded.
+
+    Raises:
+        DiscoverError: When the company isn't covered, the accession isn't in its
+            EDGAR submissions, or the filing isn't an 8-K or 8-K/A.
+        EdgarError: When EDGAR fails.
+    """
+    company = conn.execute(
+        "select id from companies where upper(ticker) = upper(%s)", (ticker,)
+    ).fetchone()
+    if company is None:
+        raise DiscoverError(f"{ticker} isn't a covered company")
+    ciks = conn.execute(
+        "select cik from company_ciks where company_id = %s order by valid_from", (company[0],)
+    ).fetchall()
+    # date.min reads every page: a manual add may name an old filing.
+    found = next(
+        ((cik, row) for (cik,) in ciks for row in _submissions(client, cik, date.min)
+         if row.accession == accession),
+        None,
+    )  # fmt: skip
+    if found is None:
+        raise DiscoverError(f"{accession} isn't in {ticker}'s EDGAR submissions")
+    cik, row = found
+    if not is_results_form(row.form):
+        raise DiscoverError(f"{accession} is a {row.form}, not an 8-K or 8-K/A")
+    filing_id = insert_filing(conn, company[0], cik, row)
+    if filing_id is None:
+        return AddResult("already_stored", note=False)
+    tag = row.items or "(none)"
+    note = RESULTS_ITEM not in {item.strip() for item in row.items.split(",")}
+    if note:
+        record_note(conn, "results_untagged", company[0],
+                    f"added by hand; EDGAR item tag {tag}", filing_id=filing_id)  # fmt: skip
+    if row.form == "8-K/A":
+        record_note(conn, "results_in_amendment", company[0],
+                    f"form 8-K/A; EDGAR item tag {tag}", filing_id=filing_id)  # fmt: skip
+    resolve_found(conn, company[0])
+    return AddResult("added", note=note)
 
 
 def _run(args: argparse.Namespace) -> int:
+    filing: str | None = args.filing
+    company: str | None = args.company
+    since: date | None = args.since
+    until: date | None = args.until
+    if filing is not None:
+        if company is None:
+            args.parser.error("--filing needs --company TICKER")
+    elif since is None or until is None:
+        args.parser.error("--since and --until are required (or --filing with --company)")
     settings = Settings.from_env()
     try:
         with EdgarClient(settings) as client, psycopg.connect(settings.database_url) as conn:
-            result = discover(conn, client, args.since, args.until)
+            if filing is not None and company is not None:
+                added = add_filing(conn, client, filing, company)
+                print(
+                    f"discover: added {filing} for {company}"
+                    if added.status == "added"
+                    else f"discover: {filing} is already stored"
+                )
+                return 0
+            assert since is not None and until is not None  # checked above
+            result = discover(conn, client, since, until, cache_dir=settings.cache_dir)
     except EdgarError as exc:
         print(f"discover failed: {exc}", file=sys.stderr)
         return 1
+    except DiscoverError as exc:
+        print(f"discover: {exc}", file=sys.stderr)
+        return 1
     print(f"discover: {result.new} new, {result.existing} existing")
+    if result.notes:
+        found = ", ".join(f"{count} {kind}" for kind, count in sorted(result.notes.items()))
+        print(f"data-quality notes: {found}")
     for notice in result.successor_notices:
         print(
             f"covered company {notice.ticker} (CIK {notice.cik}) filed an 8-K12B on "
@@ -349,10 +446,12 @@ def register(subparsers: SubParsers) -> None:
         subparsers: The object returned by the top-level `add_subparsers`.
     """
     parser = subparsers.add_parser("discover", help="Find new filings on EDGAR.")
+    parser.add_argument("--since", type=date.fromisoformat, help="First day (YYYY-MM-DD).")
+    parser.add_argument("--until", type=date.fromisoformat, help="Last day (YYYY-MM-DD).")
     parser.add_argument(
-        "--since", type=date.fromisoformat, required=True, help="First day (YYYY-MM-DD)."
+        "--filing",
+        metavar="ACCESSION",
+        help="add one 8-K or 8-K/A by accession, however EDGAR tags it (needs --company)",
     )
-    parser.add_argument(
-        "--until", type=date.fromisoformat, required=True, help="Last day (YYYY-MM-DD)."
-    )
-    parser.set_defaults(func=_run)
+    parser.add_argument("--company", metavar="TICKER", help="the company that filed --filing")
+    parser.set_defaults(func=_run, parser=parser)

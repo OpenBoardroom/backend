@@ -758,7 +758,7 @@ def clear(conn: psycopg.Connection, accession: str, reviewer: str, reason: str) 
         if stage != "in_review":
             raise ReviewError(f"{accession} is {stage}, not in_review")
         form = _form(conn, filing_id)
-        if form == "8-K":
+        if form in ("8-K", "8-K/A"):
             return _clear_results(conn, accession, filing_id, reviewer, reason)
         # A supplement has no items of its own; a proxy without items needs requeueing.
         if form == "DEF 14A" and _item_count(conn, filing_id) == 0:

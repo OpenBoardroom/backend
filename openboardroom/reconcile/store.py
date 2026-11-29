@@ -123,7 +123,7 @@ def pending_8ks(
               and m.meeting_date between f.filed_at::date - %(days)s and f.filed_at::date
         )
         from filings f
-        where f.form = '8-K' and f.stage = %(stage)s
+        where f.form in ('8-K', '8-K/A') and f.stage = %(stage)s
           and (%(accession)s::text is null or f.accession = %(accession)s)
           and (%(submitted)s or not exists (
               select 1 from extraction_runs r where r.filing_id = f.id and r.status = 'submitted'

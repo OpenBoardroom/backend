@@ -79,7 +79,7 @@ DATABASE_URL=postgres://OWNER:PASSWORD@HOST:5432/DBNAME dbmate --no-dump-schema 
 Run them in order:
 
 1. `uv run obr companies sync` loads `data/companies.csv` (companies and index memberships) and `data/company_ciks.csv` (the EDGAR filer CIKs each company has used).
-2. `uv run obr discover --since YYYY-MM-DD --until YYYY-MM-DD` finds new proxy statements (DEF 14A), proxy supplements (DEFA14A), and vote-result 8-Ks (item 5.07) filed in that window, and records them at stage `discovered`. A proxy is filed up to about six months before its meeting, so to cover a season, start the window about six months before the season's first meeting.
+2. `uv run obr discover --since YYYY-MM-DD --until YYYY-MM-DD` finds new proxy statements (DEF 14A), proxy supplements (DEFA14A), and vote-result 8-Ks and 8-K/As (item 5.07) filed in that window, and records them at stage `discovered`. It also finds results EDGAR's item tag leaves out (see [Data-quality notes](#data-quality-notes)). A proxy is filed up to about six months before its meeting, so to cover a season, start the window about six months before the season's first meeting.
 3. `uv run obr fetch` downloads each discovered filing's primary document into the cache, converts it to plain text, and advances it to `fetched`. It prints each failed filing as it goes and exits non-zero if any failed. If EDGAR refuses requests (HTTP 403 or 429) or can't be reached, it stops the whole run early and says why; the remaining filings stay `discovered`, so run it again later.
 
 4. `uv run obr extract` reads each fetched proxy statement with Claude, checks the result, and advances the filing to `checked`, `in_review`, or `out_of_scope` (see [Extract](#extract)).
@@ -195,6 +195,22 @@ A supplement in review has written none of its changes. Requeue it to read it ag
 - **CIK drift** (`EDGAR now maps this ticker to CIK …, which isn't linked`): EDGAR's ticker file maps a covered company's ticker to a CIK the company doesn't have yet. Discovery never polls an unlinked CIK, so that CIK's filings are missed until it is linked. If the notice says EDGAR's ticker file doesn't list the ticker at all, check whether the ticker changed.
 
 To link a new CIK, confirm it from the 8-K12B or the company's filings on EDGAR, add a row to `data/company_ciks.csv` with the dates each CIK was in use and a source note, then run `uv run obr companies sync` again. Linking is always a manual edit.
+
+### Data-quality notes
+
+Discovery trusts EDGAR's form and item tag, which companies don't always set as they file. So, for every stored meeting held at least 7 days ago with no results filing (an 8-K or 8-K/A filed within 30 days after it), `obr discover` reads the company's untagged 8-Ks and 8-K/As from the 14 days after the meeting (up to `--until` and today) and collects any whose text has the item's heading at the start of a line: "Item 5.07" followed by its title, "Submission of Matters to a Vote". A mention of Item 5.07 elsewhere doesn't count, and a candidate whose document EDGAR doesn't have is skipped. The documents read are cached under `cache/candidates/`, so a meeting still waiting on its results costs no new downloads on later runs. Anything collected still goes through every reconcile check. Gap detection runs inside discovery's one transaction, so an EDGAR refusal late in a run rolls back the whole run; rerun it later.
+
+Each find is recorded in the internal `data_quality_notes` table, which is never public, and counted in the output (`data-quality notes: 1 results_untagged`):
+
+| Kind | Recorded when |
+|---|---|
+| `results_untagged` | A results filing whose EDGAR item tag omits 5.07, found by its heading or added by hand |
+| `results_in_amendment` | Results filed as an 8-K/A |
+| `results_missing` | A held meeting with no results filing found in the 14 days searched. Marked resolved, not deleted, once a later run or a manual add finds it |
+
+A note states what was found and where (`Item 5.07 heading in the document; EDGAR item tag 5.02,9.01`), never a judgment. Rerunning discovery adds no duplicates. The notes are the evidence base for the data-quality feature (OpenBoardroom/architecture#35).
+
+For a results filing neither path finds, add it by hand: `uv run obr discover --filing ACCESSION --company TICKER`. The accession must be in that company's EDGAR submissions and be an 8-K or 8-K/A; it is stored at `discovered`, then fetched and reconciled like any other.
 
 ## License
 
