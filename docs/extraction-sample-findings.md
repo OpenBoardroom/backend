@@ -321,5 +321,21 @@ What the run showed:
 - **Berkshire's director election is a plurality,** so nominee outcomes aren't computed; the 8-K reports For and Withheld (Gregory E. Abel: 431,852 and 3,454, matching the text). Berkshire reports Class A and Class B shares voting together; the counts are as printed. Three nominees named Buffett share a surname, so their rows were checked by position only (the final review's fix-pass ruling); their counts match the text.
 - **Spend:** 28,811 input and 14,381 output tokens, $0.40 at standard rates, about $0.08 per 8-K. Output (mostly thinking) is half of input, much more than the plan assumed, so the remaining 89 linked 8-Ks would cost about **$3.60 batched**, not under $1 **(estimate)**.
 
-Still to run: `--submit` and `--collect` for the remaining 8-Ks, then `--report --season 2026`.
+**Batch (2026-11-28).** `uv run obr reconcile --submit` set aside the 13 8-Ks with no stored meeting in the 60 days before them (no call) and sent the other 89 as one batch, `msgbatch_019LpTHegypwQbk5RLfLw6Yk`. `uv run obr reconcile --collect`, run every five minutes, found it ended on the second try (about five minutes): **59 reconciled, 30 in review, 0 failed**, 948 result rows. 471,488 input and 249,571 output tokens, **$3.44** at batch rates, close to the revised $3.60 estimate.
+
+The 30 in review, by cause:
+
+| Cause | 8-Ks | What it was |
+|---|---|---|
+| Row check couldn't find the nominee's surname | 20 (ABT, AVGO, BKNG, BMY, CAT, COF, CVS, CVX, GEV, GILD, HD, LMT, MO, MRK, PFE, SCHW, USB, V, …) | Our bug: the binding stripped hyphens and apostrophes (Reed-Klages, O’Grady) and took degrees as the surname ("Henry Samueli, Ph.D.") |
+| Nominee names didn't match | 10 (AMGN, COP, COST, IBM, JNJ, LIN, MDT, PG, PM, PFE) | Our matching was too literal: titles (Dr., Mr.), suffixes (CBE, DVM), "Last, First" order (P&G), initials (IBM "M.C. Brown", J&J), a nickname in parentheses (Costco's "Mary Agnes (Maggie) Wilderotter"), and shortened names (Medtronic's "Geoff Martha", PMI's "Bonin Bough") |
+| Zero broker non-votes not printed | 3 (CVS, FDX, MU) | The auditor item has none, and the 8-K says so in words ("There were no broker non-votes for this item"); the model wrote 0 |
+| An item we don't have | 1 (AMZN) | **Correct.** Item 8 is a proposal presented from the floor under the bylaws (a worker-oriented AI advisory council: 49,093 for, 7,888,309,366 against), not in the proxy. Needs a person |
+
+The first three were fixed test-first (commit `0c71ee4`). Re-running the checks offline on the 30 stored reads (no API calls, no writes) passes 29; only Amazon stays in review.
+
+**Season report:** `uv run obr reconcile --report --season 2026` gave 344 of 519 items (66.3%), which counted December meetings not yet held (Tesla, Microsoft, Palo Alto Networks, Cisco). With those left out (commit `60317ef`): **344 of 498 (69.1%)**. Once the 29 are reconciled, the gaps are:
+- Amazon's 8-K (in review for the floor proposal).
+- BNY (2026-04-14) and Salesforce (2026-05-28): no 8-K was discovered within 30 days of the meeting **(verify why)**.
+- Berkshire's plurality director election, which has no item-level outcome to count.
 
