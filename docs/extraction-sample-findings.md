@@ -339,3 +339,14 @@ The first three were fixed test-first (commit `0c71ee4`). Re-running the checks 
 - BNY (2026-04-14) and Salesforce (2026-05-28): no 8-K was discovered within 30 days of the meeting **(verify why)**.
 - Berkshire's plurality director election, which has no item-level outcome to count.
 
+**Recheck (2026-11-28).** `uv run obr reconcile --recheck` (commit `2de062f`, no API call) re-ran the checks on the 30 stored reads: **29 reconciled**, 458 result rows; Amazon stays in review. The 8-Ks now stand at 93 reconciled, 1 in review, 13 out of scope. `uv run obr reconcile --report --season 2026`: **479 of 498 items (96.2%)**, under the 98% target. The 19 items left:
+
+| Items | Why | What would fix it |
+|---|---|---|
+| Amazon 1–7 | Its 8-K is in review for the floor proposal (item 8) | A person decides how to treat a floor proposal; then clear the 8-K |
+| BNY 1–3, Salesforce 1–6 | No 8-K discovered within 30 days of the meeting **(verify why)** | Look for the 8-Ks on EDGAR; a discovery gap if they exist |
+| Berkshire 1, Lowe's 1 | Director elections whose nominees all reconciled, but the item itself has no outcome (Berkshire's is a plurality; Lowe's 8-K states outcomes per nominee only) | Count an election as reconciled when every nominee is; a report definition change |
+| Disney 3 | Say on pay with no stored vote threshold, so no outcome can be computed, and the 8-K states none | `obr review fix ITEM_ID vote_threshold_pct 50` after checking the proxy |
+
+Counting elections by their nominees would make it 481 of 498 (96.6%); the rest need Amazon's decision and the BNY and Salesforce 8-Ks.
+
