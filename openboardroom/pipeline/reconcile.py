@@ -206,6 +206,57 @@ def run(
     return ReconcileResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
 
 
+def recheck(conn: psycopg.Connection, text_dir: Path) -> ReconcileResult:
+    """Re-run the checks on the stored reads of 8-Ks in review, without a call.
+
+    After a fix to the checks or to name matching, a read that went to review
+    may now pass. Each 8-K in review whose latest reconcile run has a read is
+    checked again as the stage would check it: it is reconciled, set out of
+    scope, or stays in review with fresh check results. The run's detail keeps
+    the earlier failures. Refused runs (no read) are left alone.
+
+    Args:
+        conn: Connection with write access, in autocommit mode outside tests.
+        text_dir: Directory of ``{accession}.txt`` files from the fetch stage.
+
+    Returns:
+        Counts and failure messages.
+    """
+    tally = Tally()
+    for eight_k in rstore.pending_8ks(conn, stage="in_review"):
+        run = conn.execute(
+            "select id, output from extraction_runs where filing_id = %s and kind = 'reconcile' "
+            "order by id desc limit 1",
+            (eight_k.filing_id,),
+        ).fetchone()
+        if run is None or run[1] is None:
+            continue
+        text = llm_stage.read_text(text_dir, eight_k.accession)
+        if text is None:
+            tally.add("failed", eight_k.accession, "text file missing")
+            continue
+        context = _prepare(conn, eight_k)
+        if isinstance(context, SetAside):
+            tally.add("failed", eight_k.accession, context.reason)
+            continue
+        run_id, output = run
+        with conn.transaction():
+            earlier = conn.execute(
+                "select string_agg(check_name || ': ' || coalesce(detail, ''), '; ' "
+                "order by check_name) from check_results "
+                "where extraction_run_id = %s and not passed",
+                (run_id,),
+            ).fetchone()
+            conn.execute("delete from check_results where extraction_run_id = %s", (run_id,))
+            conn.execute(
+                "update extraction_runs set detail = %s where id = %s",
+                (f"rechecked; earlier: {earlier[0] if earlier else None}", run_id),
+            )
+            _apply(conn, eight_k, context, text, output, run_id, tally)
+    names = ("reconciled", "in_review", "out_of_scope", "failed", "results")
+    return ReconcileResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
+
+
 def report(conn: psycopg.Connection, season: int, *, today: date | None = None) -> Report:
     """The share of a season's published items whose results reconciled.
 
@@ -243,6 +294,8 @@ def report(conn: psycopg.Connection, season: int, *, today: date | None = None) 
 def _run(args: argparse.Namespace) -> int:
     if args.report and (args.collect or args.submit or args.filing or args.limit):
         args.parser.error("--report takes only --season")
+    if args.recheck and (args.filing or args.limit):
+        args.parser.error("--recheck takes no --limit or --filing")
     if args.collect and (args.limit is not None or args.filing is not None):
         args.parser.error("--collect takes no --limit or --filing")
     if args.submit and args.filing is not None:
@@ -256,6 +309,11 @@ def _run(args: argparse.Namespace) -> int:
                 f"reconciled ({found.rate:.1%})"
             )
             return 0
+        if args.recheck:
+            # No call: the API key isn't needed.
+            with psycopg.connect(database_url_from_env(), autocommit=True) as conn:
+                result = recheck(conn, cache_dir_from_env() / "text")
+            return _print(result)
         mode: Mode = "collect" if args.collect else "submit" if args.submit else "direct"
         settings = extract_settings_from_env()
         text_dir = cache_dir_from_env() / "text"
@@ -269,6 +327,10 @@ def _run(args: argparse.Namespace) -> int:
     except ConfigError as error:
         print(f"reconcile: {error}", file=sys.stderr)
         return 1
+    return _print(result)
+
+
+def _print(result: ReconcileResult) -> int:
     for error in result.errors:
         print(f"reconcile failed: {error}", file=sys.stderr)
     print(
@@ -297,7 +359,8 @@ def register(subparsers: SubParsers) -> None:
         help="Read fetched 8-K vote results with Claude and match them to ballot items.",
         description=(
             "With no mode flag, read 8-Ks now with direct calls. --submit sends them as one "
-            "message batch; --collect applies ended batches; --report prints the season's "
+            "message batch; --collect applies ended batches; --recheck checks the stored "
+            "reads of 8-Ks in review again, without a call; --report prints the season's "
             "reconciliation rate."
         ),
     )
@@ -306,6 +369,11 @@ def register(subparsers: SubParsers) -> None:
     mode.add_argument("--collect", action="store_true", help="apply the results of ended batches")
     mode.add_argument(
         "--report", action="store_true", help="print the season's reconciliation rate"
+    )
+    mode.add_argument(
+        "--recheck",
+        action="store_true",
+        help="check the stored reads of 8-Ks in review again (no API call)",
     )
     parser.add_argument("--limit", type=_positive, help="at most this many 8-Ks")
     parser.add_argument("--filing", metavar="ACCESSION", help="only this 8-K (direct mode)")

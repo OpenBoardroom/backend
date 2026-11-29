@@ -152,6 +152,8 @@ Nothing from an 8-K is written unless all of these hold:
 
 Stages after a run: `reconciled` (its results were written), `in_review` (a check or match failed, or the model refused), `out_of_scope` (no stored meeting), or still `fetched` (the call failed or the text is missing; after 2 billed failures it needs a person). Results go public on the next `obr publish`, for items that are published.
 
+`uv run obr reconcile --recheck` checks the stored reads of 8-Ks in review again, without a call (and without the API key). Use it after a fix to the checks or to name matching: each 8-K whose latest read now passes is reconciled, and the rest stay in review with fresh check results. The run's detail keeps the earlier failures. An 8-K whose model refused has no read, so it isn't rechecked; requeue it instead.
+
 `uv run obr reconcile --report [--season YYYY]` prints how many of a season's published, active items have a reconciled outcome. The target is above 98%.
 
 ### Review

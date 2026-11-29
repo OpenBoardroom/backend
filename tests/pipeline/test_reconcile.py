@@ -14,7 +14,7 @@ from test_extract import BATCH_ID, batch, result_line
 
 from openboardroom.cli import main
 from openboardroom.pipeline import reconcile as stage
-from openboardroom.pipeline.reconcile import ReconcileResult, Report, report, run
+from openboardroom.pipeline.reconcile import ReconcileResult, Report, recheck, report, run
 
 
 def _message(output: object) -> dict[str, Any]:
@@ -271,3 +271,104 @@ def test_report_leaves_out_meetings_not_yet_held(conn: psycopg.Connection, tmp_p
 
     assert report(conn, 2026, today=date(2026, 11, 28)) == Report(items=0, reconciled=0, rate=0.0)
     assert report(conn, 2026, today=date(2026, 12, 31)) == Report(items=5, reconciled=5, rate=1.0)
+
+
+def _in_review_with_read(
+    conn: psycopg.Connection, tmp_path: Path, read: dict[str, Any] | None = None
+) -> int:
+    filing_id = _setup(conn, tmp_path)
+    conn.execute("update filings set stage = 'in_review' where id = %s", (filing_id,))
+    row = conn.execute(
+        "insert into extraction_runs (filing_id, kind, status, output, prompt_version) "
+        "values (%s, 'reconcile', 'succeeded', %s, '1') returning id",
+        (filing_id, json.dumps(read if read is not None else apple())),
+    ).fetchone()
+    assert row is not None
+    conn.execute(
+        "insert into check_results (extraction_run_id, check_name, passed, detail) "
+        "values (%s, 'consistency', false, 'item 1: nominee Dr. Ann Lee isn''t one we stored')",
+        (row[0],),
+    )
+    return row[0]
+
+
+def test_recheck_reconciles_a_read_that_now_passes(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    run_id = _in_review_with_read(conn, tmp_path)
+
+    result = recheck(conn, tmp_path)
+
+    assert result == ReconcileResult(reconciled=1, results=13)
+    assert _stage(conn) == "reconciled"
+    assert conn.execute(
+        "select count(*) from check_results where extraction_run_id = %s and not passed", (run_id,)
+    ).fetchone() == (0,)
+    detail = conn.execute("select detail from extraction_runs where id = %s", (run_id,)).fetchone()
+    assert detail is not None
+    assert detail[0].startswith("rechecked; earlier: consistency: item 1: nominee Dr. Ann Lee")
+
+
+def test_recheck_keeps_a_failing_read_in_review(conn: psycopg.Connection, tmp_path: Path) -> None:
+    read = apple()
+    read["items"][1]["counts"]["against"] = 202_435_746
+    _in_review_with_read(conn, tmp_path, read)
+
+    result = recheck(conn, tmp_path)
+
+    assert result.in_review == 1 and _stage(conn) == "in_review" and _results(conn) == 0
+    assert conn.execute(
+        "select check_name, detail from check_results where not passed"
+    ).fetchall() == [("count", "item 2: against 202435746 is not in the 8-K")]
+
+
+def test_recheck_leaves_refused_missing_text_and_other_stages(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    run_id = _in_review_with_read(conn, tmp_path)
+    conn.execute("update extraction_runs set output = null, status = 'refused' where id = %s",
+                 (run_id,))  # fmt: skip
+    assert recheck(conn, tmp_path) == ReconcileResult()
+    assert _stage(conn) == "in_review"
+
+    conn.execute("update extraction_runs set output = %s, status = 'succeeded' where id = %s",
+                 (json.dumps(apple()), run_id))  # fmt: skip
+    (tmp_path / f"{ACCESSION}.txt").unlink()
+    result = recheck(conn, tmp_path)
+    assert result.failed == 1 and result.errors == [f"{ACCESSION}: text file missing"]
+    assert _stage(conn) == "in_review"
+
+    conn.execute("update filings set stage = 'fetched'")
+    assert recheck(conn, tmp_path) == ReconcileResult()
+
+
+def test_cli_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+    role_urls: dict[str, str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fake_recheck(conn: object, text_dir: Path) -> ReconcileResult:
+        return ReconcileResult(reconciled=29, in_review=1, results=900)
+
+    monkeypatch.setenv("OBR_DATABASE_URL", role_urls["pipeline_rw"])
+    monkeypatch.setenv("OBR_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(stage, "recheck", fake_recheck)
+
+    assert main(["reconcile", "--recheck"]) == 0
+    assert "reconcile: 29 reconciled, 1 in review" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["reconcile", "--recheck", "--limit", "2"])
+
+
+def test_recheck_reports_an_8k_whose_meeting_is_gone(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _in_review_with_read(conn, tmp_path)
+    conn.execute("update meetings set meeting_date = '2025-06-01'")
+
+    result = recheck(conn, tmp_path)
+
+    assert result.failed == 1 and _stage(conn) == "in_review"
+    assert result.errors == [f"{ACCESSION}: no stored meeting in the 60 days before this 8-K"]

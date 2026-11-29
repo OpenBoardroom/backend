@@ -115,7 +115,8 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _text(text_dir: Path, accession: str) -> str | None:
+def read_text(text_dir: Path, accession: str) -> str | None:
+    """A filing's cached text, or None when the fetch stage hasn't written it."""
     path = text_dir / f"{accession}.txt"
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
@@ -216,7 +217,7 @@ def _ready(
         if isinstance(context, SetAside):
             _set_aside(conn, spec, filing, settings, context, tally)
             continue
-        text = _text(text_dir, filing.accession)
+        text = read_text(text_dir, filing.accession)
         if text is None:
             tally.add("failed", filing.accession, "text file missing")
             continue
@@ -283,7 +284,7 @@ def _collect_one(
     accession = run.filing.accession
     filing = spec.relink(conn, accession)
     context = spec.prepare(conn, filing) if filing is not None else None
-    text = _text(text_dir, accession)
+    text = read_text(text_dir, accession)
     if filing is None or isinstance(context, SetAside) or text is None:
         why = "text file missing" if text is None else "no longer linked to a meeting"
         with conn.transaction():
