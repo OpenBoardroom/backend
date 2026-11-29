@@ -206,6 +206,43 @@ ALTER TABLE public.corrections ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY 
 
 
 --
+-- Name: data_quality_notes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.data_quality_notes (
+    id bigint NOT NULL,
+    kind text NOT NULL,
+    company_id bigint NOT NULL,
+    filing_id bigint,
+    meeting_id bigint,
+    evidence text NOT NULL,
+    found_at timestamp with time zone DEFAULT now() NOT NULL,
+    resolved_at timestamp with time zone,
+    CONSTRAINT data_quality_notes_evidence_check CHECK ((evidence <> ''::text)),
+    CONSTRAINT data_quality_notes_kind_check CHECK ((kind = ANY (ARRAY['results_untagged'::text, 'results_in_amendment'::text, 'results_missing'::text]))),
+    CONSTRAINT data_quality_notes_subject_check CHECK (
+CASE kind
+    WHEN 'results_missing'::text THEN ((meeting_id IS NOT NULL) AND (filing_id IS NULL))
+    ELSE (filing_id IS NOT NULL)
+END)
+);
+
+
+--
+-- Name: data_quality_notes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.data_quality_notes ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.data_quality_notes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: extraction_runs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -265,7 +302,7 @@ CREATE TABLE public.filings (
     cik text NOT NULL,
     CONSTRAINT filings_accession_check CHECK ((accession ~ '^[0-9]{10}-[0-9]{2}-[0-9]{6}$'::text)),
     CONSTRAINT filings_cik_check CHECK ((cik ~ '^[0-9]{10}$'::text)),
-    CONSTRAINT filings_form_check CHECK ((form = ANY (ARRAY['DEF 14A'::text, 'DEFA14A'::text, '8-K'::text]))),
+    CONSTRAINT filings_form_check CHECK ((form = ANY (ARRAY['DEF 14A'::text, 'DEFA14A'::text, '8-K'::text, '8-K/A'::text]))),
     CONSTRAINT filings_raw_sha256_check CHECK ((raw_sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT filings_stage_check CHECK ((stage = ANY (ARRAY['discovered'::text, 'fetched'::text, 'extracted'::text, 'checked'::text, 'in_review'::text, 'published'::text, 'reconciled'::text, 'out_of_scope'::text]))),
     CONSTRAINT filings_text_sha256_check CHECK ((text_sha256 ~ '^[0-9a-f]{64}$'::text))
@@ -767,6 +804,22 @@ ALTER TABLE ONLY public.corrections
 
 
 --
+-- Name: data_quality_notes data_quality_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.data_quality_notes
+    ADD CONSTRAINT data_quality_notes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: data_quality_notes data_quality_notes_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.data_quality_notes
+    ADD CONSTRAINT data_quality_notes_subject_key UNIQUE NULLS NOT DISTINCT (kind, filing_id, meeting_id);
+
+
+--
 -- Name: extraction_runs extraction_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -923,6 +976,13 @@ CREATE INDEX corrections_ballot_item_id_idx ON public.corrections USING btree (b
 
 
 --
+-- Name: data_quality_notes_company_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX data_quality_notes_company_id_idx ON public.data_quality_notes USING btree (company_id);
+
+
+--
 -- Name: extraction_runs_filing_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1024,6 +1084,30 @@ ALTER TABLE ONLY public.corrections
 
 ALTER TABLE ONLY public.corrections
     ADD CONSTRAINT corrections_review_id_fkey FOREIGN KEY (review_id) REFERENCES public.reviews(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: data_quality_notes data_quality_notes_company_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.data_quality_notes
+    ADD CONSTRAINT data_quality_notes_company_id_fkey FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: data_quality_notes data_quality_notes_filing_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.data_quality_notes
+    ADD CONSTRAINT data_quality_notes_filing_id_fkey FOREIGN KEY (filing_id) REFERENCES public.filings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: data_quality_notes data_quality_notes_meeting_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.data_quality_notes
+    ADD CONSTRAINT data_quality_notes_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id) ON DELETE RESTRICT;
 
 
 --
@@ -1208,4 +1292,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261124000001'),
     ('20261125000001'),
     ('20261125000002'),
-    ('20261128000001');
+    ('20261128000001'),
+    ('20261129000001');
