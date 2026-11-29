@@ -323,12 +323,12 @@ What the run showed:
 
 **Batch (2026-11-28).** `uv run obr reconcile --submit` set aside the 13 8-Ks with no stored meeting in the 60 days before them (no call) and sent the other 89 as one batch, `msgbatch_019LpTHegypwQbk5RLfLw6Yk`. `uv run obr reconcile --collect`, run every five minutes, found it ended on the second try (about five minutes): **59 reconciled, 30 in review, 0 failed**, 948 result rows. 471,488 input and 249,571 output tokens, **$3.44** at batch rates, close to the revised $3.60 estimate.
 
-The 30 in review, by cause:
+The 30 in review, by cause (an 8-K can have more than one, so the rows sum to more than 30):
 
 | Cause | 8-Ks | What it was |
 |---|---|---|
 | Row check couldn't find the nominee's surname | 20 (ABT, AVGO, BKNG, BMY, CAT, COF, CVS, CVX, GEV, GILD, HD, LMT, MO, MRK, PFE, SCHW, USB, V, …) | Our bug: the binding stripped hyphens and apostrophes (Reed-Klages, O’Grady) and took degrees as the surname ("Henry Samueli, Ph.D.") |
-| Nominee names didn't match | 10 (AMGN, COP, COST, IBM, JNJ, LIN, MDT, PG, PM, PFE) | Our matching was too literal: titles (Dr., Mr.), suffixes (CBE, DVM), "Last, First" order (P&G), initials (IBM "M.C. Brown", J&J), a nickname in parentheses (Costco's "Mary Agnes (Maggie) Wilderotter"), and shortened names (Medtronic's "Geoff Martha", PMI's "Bonin Bough") |
+| Nominee names didn't match | 10 (AMGN, COP, COST, IBM, JNJ, LIN, MDT, PG, PM, PFE) | Our matching was too literal: titles (Dr., Mr.), suffixes (CBE, DVM), "Last, First" order (P&G), initials (IBM "M.C. Brown", J&J), a nickname in parentheses (Costco's "Mary Agnes (Maggie) Wilderotter"), a shortened name (Medtronic's "Geoff Martha"), and a shared middle name (PMI's "Bonin Bough" for Brant Bonin Bough) |
 | Zero broker non-votes not printed | 3 (CVS, FDX, MU) | The auditor item has none, and the 8-K says so in words ("There were no broker non-votes for this item"); the model wrote 0 |
 | An item we don't have | 1 (AMZN) | **Correct.** Item 8 is a proposal presented from the floor under the bylaws (a worker-oriented AI advisory council: 49,093 for, 7,888,309,366 against), not in the proxy. Needs a person |
 

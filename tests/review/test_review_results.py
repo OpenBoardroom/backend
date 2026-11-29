@@ -148,3 +148,20 @@ def test_show_an_8k_whose_date_or_item_links_nothing(conn: psycopg.Connection) -
     view = store.load(conn, ACCESSION)
     assert view is not None and view.results is not None
     assert "stored_title" not in view.results["items"][1]
+
+
+def test_clear_refuses_8k_whose_items_have_results_from_another_8k(
+    conn: psycopg.Connection,
+) -> None:
+    _eight_k_in_review(conn)
+    other = add_8k(conn, "0001140361-26-006500", "2026-02-24", stage="reconciled")
+    item = conn.execute("select id from ballot_items where number = '2'").fetchone()
+    assert item is not None
+    conn.execute(
+        "insert into vote_results (ballot_item_id, votes_for, outcome, source_filing_id) "
+        "values (%s, 1, 'passed', %s)",
+        (item[0], other),
+    )
+
+    with pytest.raises(ReviewError, match="already has results from 0001140361-26-006500"):
+        store.clear(conn, ACCESSION, "quinn", "r")

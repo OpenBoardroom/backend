@@ -6,6 +6,7 @@ review, and nothing from it is written (spec §6.5, update 2026-11-28).
 """
 
 import re
+import unicodedata
 from collections import Counter
 from typing import Any, cast
 
@@ -45,6 +46,27 @@ def _count_problems(label: str, counts: dict[str, Any], printed: set[int]) -> li
     ]
 
 
+_DASHES = "-‐‑‒–—"
+
+
+def _fold(text: str) -> str:
+    """Lowercase, without accents, dashes as spaces, curly apostrophes straight.
+
+    Each character folds to exactly one, so positions in the result are
+    positions in the text.
+    """
+    out: list[str] = []
+    for char in text.lower():
+        if char in _DASHES:
+            out.append(" ")
+        elif char in "’‘":
+            out.append("'")
+        else:
+            base = unicodedata.normalize("NFKD", char)[:1]
+            out.append(base if base.isalpha() and base.isascii() else char)
+    return "".join(out)
+
+
 class _Rows:
     """Checks that each row's counts are printed together, in the read's order.
 
@@ -58,7 +80,7 @@ class _Rows:
     """
 
     def __init__(self, text: str) -> None:
-        self.text = text.lower().replace("’", "'")
+        self.text = _fold(text)
         self.tokens: list[tuple[int | None, int]] = [
             (None if "." in m.group() else int(m.group().replace(",", "")), m.start())
             for m in _TOKEN.finditer(text)
@@ -66,18 +88,26 @@ class _Rows:
         self.cursor = -1
 
     def _names(self, names: list[str]) -> dict[str, list[int]]:
-        lasts = [nominee_names.parse(n).printed_last for n in names]
+        """Where each nominee's surname is printed; an empty list when it isn't.
+
+        Two nominees sharing a surname can't be told apart by it, so neither
+        is listed, and their rows are checked by position only.
+        """
+        lasts = [_fold(nominee_names.parse(n).printed_last) for n in names]
         found: dict[str, list[int]] = {}
         for name, last in zip(names, lasts, strict=True):
-            # Two nominees sharing a surname can't be told apart by it, and a
-            # surname the 8-K doesn't print as we parsed it can't bind a row:
-            # both rows are then checked by position only.
             if last and lasts.count(last) == 1:
                 pattern = rf"(?<!\w){re.escape(last)}(?!\w)"
-                places = [m.start() for m in re.finditer(pattern, self.text)]
-                if places:
-                    found[name] = places
+                found[name] = [m.start() for m in re.finditer(pattern, self.text)]
         return found
+
+    def unprinted(self, nominee: str, names: list[str]) -> bool:
+        """Whether a nominee's surname, unique on the ballot, isn't in the 8-K.
+
+        Such a row can't be tied to its name, and position alone would let a
+        neighbor's name own it, so the read goes to review.
+        """
+        return self._names(names).get(nominee) == []
 
     def _place(self, counts: dict[str, int], start: int) -> int | None:
         """The last token index of the row starting at ``start``, or None if it doesn't fit."""
@@ -130,7 +160,7 @@ class _Rows:
         given = {k: v for k, v in counts.items() if v is not None and not _unprinted_zero(k, v)}
         if not given:
             return True
-        found = self._names(names or []) if nominee is not None else {}
+        found = {n: p for n, p in self._names(names or []).items() if p} if nominee else {}
         for start in range(self.cursor + 1, len(self.tokens)):
             last = self._place(given, start)
             if last is None:
@@ -206,6 +236,8 @@ def _row_problems(
     missing = _count_problems(label, counts, printed)
     if missing:
         return missing
+    if nominee is not None and rows.unprinted(nominee, names or []):
+        return [f"{label}: the nominee's name is not in the 8-K"]
     if not rows.check(counts, nominee, names):
         return [f"{label}: this row of counts is not in the 8-K"]
     return []

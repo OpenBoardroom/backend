@@ -798,6 +798,9 @@ def _clear_results(
             f"no stored meeting on {read['meeting_date']}; leave {accession} in review"
         )
     matched = rstore.match(read, rstore.items_for(conn, meeting_id))
+    elsewhere = rstore.stored_elsewhere(conn, filing_id, matched.rows)
+    if elsewhere:
+        raise ReviewError(f"{elsewhere[0]}; decide between the 8-Ks before clearing {accession}")
     review_id = _record(
         conn, filing_id, "clear", reviewer, reason=reason, after={"left_out": matched.problems}
     )

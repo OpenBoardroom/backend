@@ -182,3 +182,24 @@ def test_zero_broker_non_votes_written_in_words_pass() -> None:
     assert [p for p in problems(read, text) if p.startswith("item 3")] == [
         "item 3: against 0 is not in the 8-K"
     ]
+
+
+def test_a_surname_the_8k_does_not_print_fails_its_row() -> None:
+    # The read copies the proxy's spelling; the 8-K prints another.
+    text = "For\nAgainst\nAnn Baker\n100,000\n2,000\nCarol Smythe\n90,000\n5,000\n"
+    read = _nominee_read([("Carol Smithe", 100_000, 2_000), ("Ann Baker", 90_000, 5_000)])
+
+    found = problems(read, text)
+
+    assert "item 1, Carol Smithe: the nominee's name is not in the 8-K" in found
+
+
+def test_accents_and_dashes_fold_when_finding_a_surname() -> None:
+    text = (
+        "For\nAgainst\nAnn Baker\n100,000\n2,000\nCarol Tomé\n90,000\n5,000\n"
+        "Mirian Graddick Weir\n80,000\n6,000\n"
+    )
+    read = _nominee_read([("Ann Baker", 100_000, 2_000), ("Carol Tome", 90_000, 5_000),
+                          ("Mirian Graddick-Weir", 80_000, 6_000)])  # fmt: skip
+
+    assert [p for p in problems(read, text) if p.startswith("item")] == []

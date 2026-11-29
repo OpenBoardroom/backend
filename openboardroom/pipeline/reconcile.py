@@ -137,8 +137,9 @@ def _apply(
     day = iso_date(output["meeting_date"])
     meeting_id = rstore.meeting_for(conn, eight_k.company_id, day) if day else None
     if meeting_id is None:
+        # Appended: a recheck's record of earlier failures stays.
         conn.execute(
-            "update extraction_runs set detail = %s where id = %s",
+            "update extraction_runs set detail = concat_ws('; ', detail, %s::text) where id = %s",
             (f"no stored meeting on {output['meeting_date']}, the date the 8-K states", run_id),
         )
         extract_store.set_stage(conn, eight_k.filing_id, "out_of_scope")
@@ -241,6 +242,12 @@ def recheck(conn: psycopg.Connection, text_dir: Path) -> ReconcileResult:
             continue
         run_id, output = run
         with conn.transaction():
+            # Lock the 8-K, and skip it if a reviewer moved it meanwhile.
+            locked = conn.execute(
+                "select stage from filings where id = %s for update", (eight_k.filing_id,)
+            ).fetchone()
+            if locked is None or locked[0] != "in_review":
+                continue
             earlier = conn.execute(
                 "select string_agg(check_name || ': ' || coalesce(detail, ''), '; ' "
                 "order by check_name) from check_results "
@@ -248,8 +255,11 @@ def recheck(conn: psycopg.Connection, text_dir: Path) -> ReconcileResult:
                 (run_id,),
             ).fetchone()
             conn.execute("delete from check_results where extraction_run_id = %s", (run_id,))
+            # The first recheck records why the 8-K was in review; a later one
+            # keeps that record rather than its own earlier results.
             conn.execute(
-                "update extraction_runs set detail = %s where id = %s",
+                "update extraction_runs set detail = %s where id = %s "
+                "and (detail is null or detail not like 'rechecked;%%')",
                 (f"rechecked; earlier: {earlier[0] if earlier else None}", run_id),
             )
             _apply(conn, eight_k, context, text, output, run_id, tally)

@@ -372,3 +372,23 @@ def test_recheck_reports_an_8k_whose_meeting_is_gone(
 
     assert result.failed == 1 and _stage(conn) == "in_review"
     assert result.errors == [f"{ACCESSION}: no stored meeting in the 60 days before this 8-K"]
+
+
+def test_recheck_keeps_the_first_failures_through_out_of_scope_and_reruns(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    read = apple()
+    read["items"][1]["counts"]["against"] = 202_435_746
+    run_id = _in_review_with_read(conn, tmp_path, read)
+    recheck(conn, tmp_path)
+    recheck(conn, tmp_path)
+    detail = conn.execute("select detail from extraction_runs where id = %s", (run_id,)).fetchone()
+    assert detail is not None and "Dr. Ann Lee" in detail[0]
+
+    conn.execute(
+        "update extraction_runs set output = %s where id = %s", (json.dumps(apple()), run_id)
+    )
+    conn.execute("update meetings set meeting_date = '2026-02-23'")
+    assert recheck(conn, tmp_path).out_of_scope == 1
+    detail = conn.execute("select detail from extraction_runs where id = %s", (run_id,)).fetchone()
+    assert detail is not None and "Dr. Ann Lee" in detail[0] and "no stored meeting on" in detail[0]
