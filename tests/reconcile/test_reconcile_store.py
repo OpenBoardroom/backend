@@ -184,13 +184,11 @@ def test_write_results_is_idempotent_and_spares_published(conn: psycopg.Connecti
     ).fetchone() == (1,)
 
 
-def test_latest_meeting_before_and_name_keys(conn: psycopg.Connection) -> None:
+def test_latest_meeting_before(conn: psycopg.Connection) -> None:
     seed_filing(conn)
     company = _company(conn)
     assert store.latest_meeting_before(conn, company, date(2026, 3, 9)) is not None
     assert store.latest_meeting_before(conn, company, date(2026, 2, 28)) is None
-    assert store.name_key("Arthur D. Levinson, Jr.") == ("arthur", "levinson")
-    assert store.name_key(" .. ") == ("", "")
 
 
 def test_nominees_that_share_a_name_key_are_a_problem(conn: psycopg.Connection) -> None:
@@ -239,3 +237,19 @@ def test_rows_flag_a_disagreement(conn: psycopg.Connection) -> None:
 
     assert [r.disagrees for r in rows if r.ballot_item_id == meeting.items[1].id] == [True]
     assert not any(r.disagrees for r in rows if r.ballot_item_id != meeting.items[1].id)
+
+
+def test_nominees_match_through_titles_initials_order_and_nicknames(
+    conn: psycopg.Connection,
+) -> None:
+    meeting = _meeting(conn)
+    conn.execute("update nominees set name = 'Mary Agnes (Maggie) Lee' where name = 'Ann Lee'")
+    conn.execute("update nominees set name = 'Geoff Chen CBE' where name = 'Bo Chen'")
+    stored = store.items_for(conn, meeting.meeting_id)
+    read = _read(_election(("Dr. Maggie Lee", 9, 1), ("Chen, Geoffrey S.", 8, 2)),
+                 _proposal(votes=(30, 70)))  # fmt: skip
+
+    result = store.match(read, stored)
+
+    assert result.problems == []
+    assert len([r for r in result.rows if r.nominee_id is not None]) == 2

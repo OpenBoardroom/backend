@@ -131,3 +131,54 @@ def test_nominees_sharing_a_surname_are_checked_by_position_only() -> None:
     read["items"] = [item]
 
     assert [p for p in problems(read, text) if "row of counts" in p] == []
+
+
+def _nominee_read(rows: list[tuple[str, int, int]]) -> dict[str, Any]:
+    item = copy.deepcopy(apple()["items"][0])
+    blank = dict.fromkeys(item["nominees"][0]["counts"])
+    item["nominees"] = [
+        {"name": name, "counts": {**blank, "for": f, "against": a}, "stated_outcome": None,
+         "outcome_quote": ""}
+        for name, f, a in rows
+    ]  # fmt: skip
+    return {"meeting_date": "2026-02-24", "date_quote": "", "items": [item]}
+
+
+NAMED = (
+    "For\\nAgainst\\nDebra L. Reed-Klages\\n10,000\\n500\\nMichael G. O’Grady\\n9,000\\n600\\n"
+    "Henry Samueli, Ph.D.\\n8,000\\n700\\n"
+)
+
+
+def test_hyphenated_apostrophe_and_degree_names_bind_their_rows() -> None:
+    read = _nominee_read([("Debra L. Reed-Klages", 10_000, 500),
+                          ("Michael G. O’Grady", 9_000, 600),
+                          ("Henry Samueli, Ph.D.", 8_000, 700)])  # fmt: skip
+
+    assert [p for p in problems(read, NAMED.replace("\\n", "\n")) if "row" in p] == []
+
+
+def test_swapped_rows_still_fail_for_such_names() -> None:
+    read = _nominee_read([("Debra L. Reed-Klages", 9_000, 600),
+                          ("Michael G. O’Grady", 10_000, 500),
+                          ("Henry Samueli, Ph.D.", 8_000, 700)])  # fmt: skip
+
+    assert _row_problem(problems(read, NAMED.replace("\\n", "\n")), "item 1, Debra L. Reed-Klages")
+
+
+def test_zero_broker_non_votes_written_in_words_pass() -> None:
+    text = (
+        "195,099,819 votes for\n11,573,499 votes against\n163,378 abstentions\n"
+        "There were no broker non-votes for this item.\n"
+    )
+    item = copy.deepcopy(apple()["items"][1])
+    item["number"], item["stated_outcome"], item["outcome_quote"] = 3, None, ""
+    item["counts"].update({"for": 195_099_819, "against": 11_573_499, "abstain": 163_378,
+                           "broker_non_votes": 0})  # fmt: skip
+    read = {"meeting_date": "2026-02-24", "date_quote": "", "items": [item]}
+
+    assert [p for p in problems(read, text) if p.startswith("item 3")] == []
+    item["counts"]["against"] = 0
+    assert [p for p in problems(read, text) if p.startswith("item 3")] == [
+        "item 3: against 0 is not in the 8-K"
+    ]

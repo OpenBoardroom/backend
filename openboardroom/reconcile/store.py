@@ -1,13 +1,11 @@
 """Linking 8-Ks to meetings, matching their results to items, and writing them.
 
 Spec §6.5 and its update of 2026-11-28. An 8-K belongs to the stored meeting
-on the date it states. Items match by number and part; nominees by name, with
-middle names, initials, and suffixes ignored. Anything that doesn't line up
+on the date it states. Items match by number and part; nominees by name
+(see ``names``). Anything that doesn't line up
 is a problem, and a problem sends the 8-K to review.
 """
 
-import re
-import string
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -15,11 +13,11 @@ from typing import Any, cast
 
 import psycopg
 
+from openboardroom.reconcile import names
 from openboardroom.reconcile.outcome import Counts, Kind, Standard, compute
 
 # A stored meeting this soon before an 8-K makes a results read worth a call.
 RECENT_DAYS = 60
-_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
 
 
 @dataclass(frozen=True)
@@ -231,22 +229,6 @@ def prompt_items(meeting: MeetingItems) -> list[dict[str, object]]:
     ]  # fmt: skip
 
 
-def name_key(name: str) -> tuple[str, str]:
-    """A nominee's first and last name, lowercased, without punctuation or suffixes.
-
-    Args:
-        name: The name as printed.
-
-    Returns:
-        ``(first, last)``; middle names and initials are dropped.
-    """
-    cleaned = name.lower().translate(str.maketrans("", "", string.punctuation + "“”’"))
-    tokens = [t for t in re.split(r"\s+", cleaned) if t and t not in _SUFFIXES]
-    if not tokens:
-        return ("", "")
-    return (tokens[0], tokens[-1])
-
-
 def _kind(item: StoredItem) -> Kind:
     return "frequency" if item.category == "say_on_pay_frequency" else "item"
 
@@ -269,38 +251,61 @@ def _row(
     return ResultRow(item_id, nominee_id, counts, stated, computed, entry["outcome_quote"] or None)
 
 
+def pair_nominees(
+    stored: list[tuple[int, str]], read: list[str], label: str
+) -> tuple[dict[int, int], list[str]]:
+    """Pair each nominee the 8-K read names with one stored nominee.
+
+    Args:
+        stored: The item's stored nominees, as ``(id, name)``.
+        read: The names the read gives, in order.
+        label: The item, for messages ("item 1").
+
+    Returns:
+        ``{read index: stored nominee id}`` for the names that pair, and one
+        problem per name that pairs with none or several, per repeated name,
+        per pair of stored nominees that can't be told apart, and per stored
+        nominee left without a result.
+    """
+    parsed = [(nominee_id, name, names.parse(name)) for nominee_id, name in stored]
+    problems: list[str] = []
+    for i, (_, first, a) in enumerate(parsed):
+        for _, second, b in parsed[i + 1 :]:
+            if names.compatible(a, b):
+                problems.append(
+                    f"{label}: stored nominees {first} and {second} can't be told apart"
+                )
+    pairs: dict[int, int] = {}
+    for index, name in enumerate(read):
+        candidates = [(nid, sname) for nid, sname, p in parsed
+                      if names.compatible(names.parse(name), p)]  # fmt: skip
+        if not candidates:
+            problems.append(f"{label}: nominee {name} isn't one we stored")
+        elif len(candidates) > 1:
+            which = " and ".join(sname for _, sname in candidates)
+            problems.append(f"{label}: nominee {name} could be {which}")
+        elif candidates[0][0] in pairs.values():
+            problems.append(f"{label}: the 8-K read names {name} twice")
+        else:
+            pairs[index] = candidates[0][0]
+    for nominee_id, name, _ in parsed:
+        if nominee_id not in pairs.values():
+            problems.append(f"{label}: stored nominee {name} has no result")
+    return pairs, problems
+
+
 def _nominee_rows(
     item: StoredItem, entry: dict[str, Any], shares: int | None, problems: list[str]
 ) -> list[ResultRow]:
     label = f"item {item.number}"
-    stored: dict[tuple[str, str], tuple[int, str]] = {}
-    for nominee_id, name in item.nominees:
-        key = name_key(name)
-        if key in stored:
-            # Counts could land on the wrong one, so neither is matched.
-            problems.append(
-                f"{label}: stored nominees {stored[key][1]} and {name} can't be told apart"
-            )
-        stored[key] = (nominee_id, name)
-    rows: list[ResultRow] = []
-    seen: set[tuple[str, str]] = set()
-    for nominee in entry["nominees"]:
-        key = name_key(nominee["name"])
-        if key in seen:
-            problems.append(f"{label}: the 8-K read names {nominee['name']} twice")
-            continue
-        if key not in stored:
-            problems.append(f"{label}: nominee {nominee['name']} isn't one we stored")
-            continue
-        seen.add(key)
-        rows.append(
-            _row(item.id, stored[key][0], nominee, item.standard, shares, "nominee", problems,
-                 f"{label}, {nominee['name']}")
-        )  # fmt: skip
-    for key, (_, name) in stored.items():
-        if key not in seen:
-            problems.append(f"{label}: stored nominee {name} has no result")
-    return rows
+    pairs, found = pair_nominees(item.nominees, [n["name"] for n in entry["nominees"]], label)
+    problems += found
+    return [
+        _row(item.id, pairs[i], nominee, item.standard, shares, "nominee", problems,
+             f"{label}, {nominee['name']}")
+        for i, nominee in enumerate(entry["nominees"])
+        if i in pairs
+    ]  # fmt: skip
 
 
 def _has_votes(entry: dict[str, Any]) -> bool:

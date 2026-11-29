@@ -142,11 +142,11 @@ Stages after a run: `checked` (its changes were recorded, or it changed nothing)
 
 Nothing from an 8-K is written unless all of these hold:
 
-- Every count appears word for word in the 8-K (digit-group commas aside), so a number the model invented or read from the wrong column sends the 8-K to review.
+- Every count appears word for word in the 8-K (digit-group commas aside), so a number the model invented or read from the wrong column sends the 8-K to review. The one exception is zero broker non-votes, which 8-Ks often state in words ("There were no broker non-votes"); broker non-votes enter no outcome.
 - Each row's counts are printed together, rows come in the order the read gives them, for comes before against, and a nominee's counts follow that nominee's name. This catches counts swapped between columns, rows, or nominees.
 - The date quote and each stated outcome's quote are found in the 8-K, and the date quote states the meeting date.
 - A stored meeting is on that date (otherwise the 8-K is `out_of_scope`).
-- Each item and nominee matches a stored one, once, and every active stored item has a result. Nominees match by first and last name; middle names, initials, and suffixes are ignored, so two stored nominees with the same first and last name go to review. A withdrawn item with votes goes to review too.
+- Each item and nominee matches a stored one, once, and every active stored item has a result. Nominees match when their surnames agree and their given names are compatible: titles (Dr., Mr.), suffixes and degrees (Jr., CBE, Ph.D.), and middle names are ignored; "Last, First" order is read as "First Last"; an initial matches a name that starts with it; a nickname in parentheses counts; and a shortened first name of at least four letters matches its long form (Geoff, Geoffrey). A shorter nickname (Bob for a stored Bo) goes to review, as do two stored nominees that can't be told apart. A withdrawn item with votes goes to review too.
 - No item already has results from another 8-K (an amendment, say): a person chooses between them.
 - Where the outcome can be computed from the counts and the item's stored vote standard, it agrees with the outcome the company states.
 

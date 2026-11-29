@@ -312,9 +312,10 @@ def _latest_read(conn: psycopg.Connection, filing_id: int) -> dict[str, Any] | N
             continue
         entry["stored_title"] = titles[item.id]
         entry["computed_outcome"] = computed.get((item.id, None))
-        nominee_ids = {rstore.name_key(name): nid for nid, name in item.nominees}
-        for nominee in entry.get("nominees", []):
-            nid = nominee_ids.get(rstore.name_key(nominee["name"]))
+        read_nominees = entry.get("nominees", [])
+        pairs, _ = rstore.pair_nominees(item.nominees, [n["name"] for n in read_nominees], "")
+        for index, nominee in enumerate(read_nominees):
+            nid = pairs.get(index)
             nominee["computed_outcome"] = computed.get((item.id, nid)) if nid else None
     return read
 

@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from openboardroom.extract.checks import date_in_quote, iso_date, quote_problem
 from openboardroom.extract.spec import validate_results
-from openboardroom.reconcile.store import name_key
+from openboardroom.reconcile import names as nominee_names
 
 # A run of digits, possibly grouped by commas ("9,077,916,399").
 _NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+|\d+")
@@ -31,11 +31,17 @@ def numbers_in(text: str) -> set[int]:
     return {int(match.replace(",", "")) for match in _NUMBER.findall(text)}
 
 
+def _unprinted_zero(field: str, value: int) -> bool:
+    # "There were no broker non-votes" is a zero in words. Broker non-votes
+    # enter no outcome we compute, so a zero there needn't be printed.
+    return field == "broker_non_votes" and value == 0
+
+
 def _count_problems(label: str, counts: dict[str, Any], printed: set[int]) -> list[str]:
     return [
         f"{label}: {field} {value} is not in the 8-K"
         for field, value in counts.items()
-        if value is not None and value not in printed
+        if value is not None and value not in printed and not _unprinted_zero(field, value)
     ]
 
 
@@ -52,7 +58,7 @@ class _Rows:
     """
 
     def __init__(self, text: str) -> None:
-        self.text = text.lower()
+        self.text = text.lower().replace("’", "'")
         self.tokens: list[tuple[int | None, int]] = [
             (None if "." in m.group() else int(m.group().replace(",", "")), m.start())
             for m in _TOKEN.finditer(text)
@@ -60,13 +66,17 @@ class _Rows:
         self.cursor = -1
 
     def _names(self, names: list[str]) -> dict[str, list[int]]:
-        lasts = [name_key(n)[1] for n in names]
+        lasts = [nominee_names.parse(n).printed_last for n in names]
         found: dict[str, list[int]] = {}
         for name, last in zip(names, lasts, strict=True):
-            # Two nominees sharing a surname can't be told apart by it.
+            # Two nominees sharing a surname can't be told apart by it, and a
+            # surname the 8-K doesn't print as we parsed it can't bind a row:
+            # both rows are then checked by position only.
             if last and lasts.count(last) == 1:
-                pattern = rf"(?<![a-z]){re.escape(last)}(?![a-z])"
-                found[name] = [m.start() for m in re.finditer(pattern, self.text)]
+                pattern = rf"(?<!\w){re.escape(last)}(?!\w)"
+                places = [m.start() for m in re.finditer(pattern, self.text)]
+                if places:
+                    found[name] = places
         return found
 
     def _place(self, counts: dict[str, int], start: int) -> int | None:
@@ -117,7 +127,7 @@ class _Rows:
         Returns:
             True when a place in the 8-K fits; the cursor moves past it.
         """
-        given = {k: v for k, v in counts.items() if v is not None}
+        given = {k: v for k, v in counts.items() if v is not None and not _unprinted_zero(k, v)}
         if not given:
             return True
         found = self._names(names or []) if nominee is not None else {}
