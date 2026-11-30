@@ -468,7 +468,9 @@ ALTER TABLE public.disclosure_reports ALTER COLUMN id ADD GENERATED ALWAYS AS ID
 
 CREATE TABLE public.discovery_coverage (
     company_id bigint NOT NULL,
-    polled_through date NOT NULL
+    polled_from date NOT NULL,
+    polled_through date NOT NULL,
+    CONSTRAINT discovery_coverage_span_check CHECK ((polled_from <= polled_through))
 );
 
 

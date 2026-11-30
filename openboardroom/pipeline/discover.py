@@ -36,6 +36,11 @@ MEMBERSHIP_LOOKAHEAD = timedelta(days=180)
 MEMBERSHIP_LOOKBACK = timedelta(days=14)
 # Filed by a successor issuer; a person links its CIK to the company (spec §4).
 SUCCESSOR_FORM = "8-K12B"
+# A board's say-on-pay frequency decision may be reported in a 10-Q or 10-K
+# (Form 8-K General Instruction B.3), so those are kept for 150 days after a
+# meeting with a frequency vote (Item 5.07(d); BR-45), and for no other meeting.
+PERIODIC_FORMS = ("10-Q", "10-K")
+FREQUENCY_WINDOW = timedelta(days=150)
 # The parallel arrays read from `filings.recent` and from each paged file.
 FIELDS = ("form", "filingDate", "accessionNumber", "primaryDocument", "items")
 
@@ -205,6 +210,52 @@ def _is_kept(row: Row) -> bool:
     return is_results_form(row.form) and RESULTS_ITEM in items
 
 
+def _frequency_meetings(conn: psycopg.Connection, company_id: int) -> list[date]:
+    """Dates of the company's stored meetings with a say-on-pay frequency vote."""
+    rows = conn.execute(
+        "select distinct m.meeting_date from meetings m join filings f on f.id = m.proxy_filing_id "
+        "join ballot_items bi on bi.meeting_id = m.id where f.company_id = %s "
+        "and bi.category = 'say_on_pay_frequency' and bi.status <> 'withdrawn' "
+        "and m.meeting_date is not null",
+        (company_id,),
+    ).fetchall()
+    return [d for (d,) in rows]
+
+
+def _after_frequency_vote(row: Row, meetings: list[date]) -> bool:
+    return row.form in PERIODIC_FORMS and any(
+        day <= row.filed <= day + FREQUENCY_WINDOW for day in meetings
+    )
+
+
+def _record_coverage(conn: psycopg.Connection, company_id: int, start: date, end: date) -> None:
+    """Merge ``start``..``end`` into the span discovery has searched for the company.
+
+    Overlapping or adjacent spans join. A span that doesn't touch the stored one
+    replaces it only if it reaches later, so coverage never vouches for a gap.
+    """
+    conn.execute(
+        """
+        insert into discovery_coverage as dc (company_id, polled_from, polled_through)
+        values (%(company)s, %(start)s, %(end)s)
+        on conflict (company_id) do update set
+            polled_from = case
+                when excluded.polled_from <= dc.polled_through + 1
+                     and excluded.polled_through + 1 >= dc.polled_from
+                    then least(dc.polled_from, excluded.polled_from)
+                when excluded.polled_through > dc.polled_through then excluded.polled_from
+                else dc.polled_from end,
+            polled_through = case
+                when excluded.polled_from <= dc.polled_through + 1
+                     and excluded.polled_through + 1 >= dc.polled_from
+                    then greatest(dc.polled_through, excluded.polled_through)
+                when excluded.polled_through > dc.polled_through then excluded.polled_through
+                else dc.polled_through end
+        """,
+        {"company": company_id, "start": start, "end": end},
+    )
+
+
 def discover(
     conn: psycopg.Connection,
     client: EdgarClient,
@@ -229,7 +280,10 @@ def discover(
     whose ticker maps to a CIK it doesn't have, or is missing, is returned as
     a CIK drift notice. A results 8-K/A gets a ``results_in_amendment``
     data-quality note. Then, per company, results the item tag leaves out
-    are looked for (``results_gaps.find_gaps``). The caller commits.
+    are looked for (``results_gaps.find_gaps``). A 10-Q or 10-K is kept when it
+    was filed within 150 days after one of the company's stored meetings with a
+    say-on-pay frequency vote. Each company polled has `start`..`end` (no later
+    than today) merged into its ``discovery_coverage``. The caller commits.
 
     Args:
         conn: Connection with write access.
@@ -253,6 +307,7 @@ def discover(
     notices: list[SuccessorNotice] = []
     drift: list[CikDriftNotice] = []
     edgar_ciks = _edgar_ciks_by_ticker(client)
+    run_day = today or datetime.now(UTC).date()
     # Widened so every membership that could match a filing dated in the window
     # is listed, even one starting after `end` or ending before `start`.
     covered = covered_companies(
@@ -271,7 +326,9 @@ def discover(
         # covered_companies listed the CIKs in use over the widened dates; a
         # filing must be inside the real window, so poll only those used in it.
         read: list[tuple[CikRange, Row]] = []
-        for cik_range in (c for c in company.ciks if _overlaps(c, start, end)):
+        frequency_meetings = _frequency_meetings(conn, company.company_id)
+        polled = [c for c in company.ciks if _overlaps(c, start, end)]
+        for cik_range in polled:
             submissions = _submissions(client, cik_range.cik, start)
             read += [(cik_range, row) for row in submissions]
             fill_item_tags(conn, submissions)
@@ -291,11 +348,11 @@ def discover(
                         )
                     )
                     continue
-                if not (
+                kept = (
                     _is_kept(row)
-                    and _within(row.filed, cik_range.valid_from, cik_range.valid_to)
                     and any(_could_cover_meeting(row.filed, m) for m in company.memberships)
-                ):
+                ) or _after_frequency_vote(row, frequency_meetings)
+                if not (kept and _within(row.filed, cik_range.valid_from, cik_range.valid_to)):
                     continue
                 filing_id = insert_filing(conn, company.company_id, cik_range.cik, row)
                 if filing_id is None:
@@ -309,8 +366,10 @@ def discover(
                     notes["results_in_amendment"] = notes.get("results_in_amendment", 0) + 1
         gaps = find_gaps(
             conn, client, company, read, since=start, until=end,
-            today=today or datetime.now(UTC).date(), cache_dir=cache_dir,
+            today=run_day, cache_dir=cache_dir,
         )  # fmt: skip
+        if polled and start <= min(end, run_day):
+            _record_coverage(conn, company.company_id, start, min(end, run_day))
         new += len(gaps.collected)
         for kind, count in gaps.notes.items():
             notes[kind] = notes.get(kind, 0) + count

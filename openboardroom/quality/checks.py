@@ -186,13 +186,36 @@ def _results_filed(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext
     return CheckResult("misses", FILED_MISSING.format(by=by, start=meeting.meeting_date), None)
 
 
-# Says where we looked. A decision already reported in a 10-Q, 10-K or proxy
-# statement satisfies 5.07(d) (Form 8-K General Instruction B.3; Rule 12b-2;
-# verified 2026-11-30, #43). This check doesn't read those, so a reviewer does.
+# A decision already reported in a 10-Q, 10-K or proxy statement satisfies
+# 5.07(d) (Form 8-K General Instruction B.3; Rule 12b-2; verified 2026-11-30,
+# #43), so all of them are read. The limit is the earlier of 150 days after the
+# meeting and 60 days before the Rule 14a-8 deadline the proxy states (BR-45).
 FREQUENCY_MISSING = (
-    "No decision on say-on-pay frequency found in {accessions} (the 8-Ks and 8-K/As stored for "
-    "the 150 days after the {meeting} meeting); 10-Q and 10-K filings were not searched"
+    "No decision on say-on-pay frequency found in {accessions} (the 8-Ks, 8-K/As, 10-Qs, 10-Ks "
+    "and proxies stored for {start}..{limit}{limit_note})"
 )
+FREQUENCY_FOUND = "Decision on say-on-pay frequency disclosed in {accession} ({filed})"
+FREQUENCY_WAITING = "The limit, {limit}, hasn't passed"
+FREQUENCY_UNCOVERED = "Discovery has searched this company only for {start}..{end}"
+FREQUENCY_UNSEARCHED = "Discovery has no record of searching this company"
+FREQUENCY_UNREAD = "A filing before the limit isn't in the text cache"
+FREQUENCY_NO_VOTE = "No say-on-pay frequency vote at this meeting"
+_LIMIT_DEADLINE = ", the earlier of 150 days and 60 days before the proposal deadline"
+_LIMIT_DAYS = ", 150 days; no proposal deadline stored"
+FREQUENCY_FORMS = ("8-K", "8-K/A", "10-Q", "10-K", "DEF 14A")
+PROPOSAL_DEADLINE_DAYS = 60
+
+
+def _frequency_limit(conn: psycopg.Connection, meeting: Meeting) -> tuple[date, str]:
+    """The 5.07(d) limit, and the evidence note saying how it was set."""
+    limit = meeting.meeting_date + timedelta(FREQUENCY_DAYS)
+    row = conn.execute(
+        "select proposal_deadline from meetings where id = %s", (meeting.meeting_id,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return limit, _LIMIT_DAYS
+    by_deadline = row[0] - timedelta(PROPOSAL_DEADLINE_DAYS)
+    return max(meeting.meeting_date, min(limit, by_deadline)), _LIMIT_DEADLINE
 
 
 def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
@@ -202,12 +225,12 @@ def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) ->
         (meeting.meeting_id,),
     ).fetchone()
     if has_vote is None:
-        return CheckResult("not_applicable", "No say-on-pay frequency vote at this meeting", None)
-    last = meeting.meeting_date + timedelta(FREQUENCY_DAYS)
+        return CheckResult("not_applicable", FREQUENCY_NO_VOTE, None)
+    limit, note = _frequency_limit(conn, meeting)
     filings = conn.execute(
         "select accession, filed_at::date, source_url from filings where company_id = %s "
-        "and form in ('8-K', '8-K/A') and filed_at::date between %s and %s order by filed_at",
-        (meeting.company_id, meeting.meeting_date, last),
+        "and form = any(%s) and filed_at::date between %s and %s order by filed_at, accession",
+        (meeting.company_id, list(FREQUENCY_FORMS), meeting.meeting_date, limit),
     ).fetchall()
     unread = False
     for accession, filed, url in filings:
@@ -216,14 +239,26 @@ def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) ->
             unread = True
         elif _FREQUENCY.search(text):
             return CheckResult(
-                "meets", f"Decision on say-on-pay frequency disclosed in {accession} ({filed})", url
+                "meets", FREQUENCY_FOUND.format(accession=accession, filed=filed), url
             )
-    if ctx.today <= last:
-        return CheckResult("unclear", "150 days after the meeting haven't passed", None)
+    if ctx.today <= limit:
+        return CheckResult("unclear", FREQUENCY_WAITING.format(limit=limit), None)
+    # Our own search must cover the whole window before an absence counts.
+    covered = conn.execute(
+        "select polled_from, polled_through from discovery_coverage where company_id = %s",
+        (meeting.company_id,),
+    ).fetchone()
+    if covered is None:
+        return CheckResult("unclear", FREQUENCY_UNSEARCHED, None)
+    if covered[0] > meeting.meeting_date or covered[1] < limit:
+        evidence = FREQUENCY_UNCOVERED.format(start=covered[0], end=covered[1])
+        return CheckResult("unclear", evidence, None)
     if unread:
-        return CheckResult("unclear", "A filing in the 150 days isn't in the text cache", None)
+        return CheckResult("unclear", FREQUENCY_UNREAD, None)
     read = ", ".join(accession for accession, _, _ in filings) or "no filings"
-    evidence = FREQUENCY_MISSING.format(accessions=read, meeting=meeting.meeting_date)
+    evidence = FREQUENCY_MISSING.format(
+        accessions=read, start=meeting.meeting_date, limit=limit, limit_note=note
+    )
     return CheckResult("misses", evidence, None)
 
 
@@ -416,11 +451,10 @@ CHECKS: tuple[Check, ...] = (
     Check("results_filed", "required", "meeting", "Form 8-K Item 5.07: results are filed",
           _results_filed, (FILED_MISSING, "Results filed {filed}", "Results not yet searched for")),
     Check("frequency_decision_disclosed", "required", "meeting",
-          "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days",
-          _frequency, (FREQUENCY_MISSING, "No say-on-pay frequency vote at this meeting",
-                       "A filing in the 150 days isn't in the text cache",
-                       "Decision on say-on-pay frequency disclosed in {accession} ({filed})",
-                       "150 days after the meeting haven't passed")),
+          "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days "
+          "and no later than 60 days before the Rule 14a-8 proposal deadline",
+          _frequency, (FREQUENCY_MISSING, FREQUENCY_NO_VOTE, FREQUENCY_UNREAD, FREQUENCY_FOUND,
+                       FREQUENCY_WAITING, FREQUENCY_UNCOVERED, FREQUENCY_UNSEARCHED)),
     Check("vote_required_stated", "required", "item",
           "Schedule 14A Item 21(a): the vote required, except for auditor approval",
           _vote_required, (REQUIRED_MISSING, "Vote standard stated for item {number}",

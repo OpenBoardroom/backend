@@ -48,9 +48,14 @@ alter table meetings add column proposal_deadline_quote text;
 alter table meetings add constraint meetings_proposal_deadline_check
     check ((proposal_deadline is null) = (proposal_deadline_quote is null));
 
+-- The contiguous span discovery has searched for each company, so a check can
+-- tell our own gap from a company's (a frequency result stays unclear until
+-- the span covers its window).
 create table discovery_coverage (
     company_id bigint primary key references companies on delete restrict,
-    polled_through date not null
+    polled_from date not null,
+    polled_through date not null,
+    constraint discovery_coverage_span_check check (polled_from <= polled_through)
 );
 
 grant select, insert, update on item_vote_procedures, discovery_coverage to pipeline_rw;
