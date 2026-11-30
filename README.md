@@ -216,13 +216,13 @@ For a results filing neither path finds, add it by hand: `uv run obr discover --
 
 `obr quality` checks every covered company's vote disclosures against written criteria in two tiers, applied the same way to every company (spec `2026-11-30-vote-disclosure-checks-design.md`, part A of OpenBoardroom/architecture#35). It reads stored data only and makes no API calls. Nothing here is public yet: publishing the findings is part C, and outreach is part B.
 
-**Required disclosures** are what the rules require. Their citations must be checked against the rule text before anything is published:
+**Required disclosures** are what the rules require. Their citations were checked against the rule text on 2026-11-30 (#43), and the verbatim text is in the spec's update:
 
 | Check | Basis |
 |---|---|
 | `results_timely` | Form 8-K Item 5.07: results within 4 business days of the meeting (weekends and federal holidays excluded) |
 | `results_filed` | Form 8-K Item 5.07: results are filed |
-| `frequency_decision_disclosed` | Item 5.07(d): the board's say-on-pay frequency decision within 150 days. Only 8-Ks and 8-K/As are read; a reviewer checks the 10-Q and 10-K |
+| `frequency_decision_disclosed` | Item 5.07(d): the board's say-on-pay frequency decision within 150 days. Only 8-Ks and 8-K/As are read. A decision already reported in a 10-Q, 10-K or proxy statement also satisfies the rule (Form 8-K General Instruction B.3), so a reviewer checks those before confirming |
 | `vote_required_stated` | Schedule 14A Item 21(a): the vote required, except for auditor approval |
 | `vote_counting_stated` | Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes included |
 
