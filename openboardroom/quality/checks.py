@@ -168,8 +168,11 @@ def _results_filed(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext
     return CheckResult("misses", FILED_MISSING.format(by=by, start=meeting.meeting_date), None)
 
 
+# Says where we looked: a company may also disclose the decision in a 10-Q or
+# 10-K (verify), which this check doesn't read, so a reviewer checks those.
 FREQUENCY_MISSING = (
-    "No decision on say-on-pay frequency found within 150 days of the {meeting} meeting"
+    "No decision on say-on-pay frequency found in an 8-K or 8-K/A filed within 150 days of the "
+    "{meeting} meeting; 10-Q and 10-K filings were not searched"
 )
 
 

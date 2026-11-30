@@ -114,7 +114,8 @@ def test_frequency_decision_disclosed(conn: psycopg.Connection, tmp_path: Path) 
                  _ctx(tmp_path, date(2026, 6, 3)))[0] == "unclear"  # fmt: skip
     assert _eval(conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path)) == (
         "misses",
-        "No decision on say-on-pay frequency found within 150 days of the 2026-02-24 meeting",
+        "No decision on say-on-pay frequency found in an 8-K or 8-K/A filed within 150 days of "
+        "the 2026-02-24 meeting; 10-Q and 10-K filings were not searched",
     )
     text.write_text(
         "Item 5.07\nIn light of the vote, the Board determined to hold an advisory vote on "
