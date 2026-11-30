@@ -99,6 +99,8 @@ class StageSpec:
         params: The request parameters for a filing's text and context.
         apply: What to do with a successful output, inside the run's transaction.
             It sets the filing's stage and counts the result.
+        refuse_stage: The filing's stage after a refusal, or None to leave it
+            (a published proxy read for procedures stays published; BR-45).
     """
 
     name: str
@@ -109,6 +111,7 @@ class StageSpec:
     prepare: Prepare
     params: Params
     apply: Apply
+    refuse_stage: str | None = "in_review"
 
 
 def _now() -> datetime:
@@ -166,7 +169,8 @@ def _finish(
             store.insert_check_results(
                 conn, run_id, [CheckResult("consistency", False, outcome.detail or "refused")]
             )
-            store.set_stage(conn, filing.filing_id, "in_review")
+            if spec.refuse_stage is not None:
+                store.set_stage(conn, filing.filing_id, spec.refuse_stage)
             tally.add("in_review", filing.accession)
             return
         output = cast(dict[str, Any], outcome.output)

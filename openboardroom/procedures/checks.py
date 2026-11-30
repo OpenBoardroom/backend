@@ -21,7 +21,7 @@ def _key(entry: dict[str, Any]) -> str:
 
 
 def _item_problems(read: dict[str, Any], text: str, items: list[dict[str, object]]) -> list[str]:
-    sent = [str(item["number"]) for item in items]
+    sent = [f"{item['number']}{item.get('part', '')}" for item in items]
     found: list[str] = []
     seen: set[str] = set()
     for entry in read["items"]:

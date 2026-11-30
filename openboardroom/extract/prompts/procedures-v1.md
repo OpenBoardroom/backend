@@ -4,7 +4,7 @@ You get:
 - The items on this meeting's ballot, as JSON: number, title, category and vote base.
 - Passages from the proxy statement, inside `<passages>` tags. They are excerpts, not the whole document.
 
-For **every** item, give exactly one entry, with its `number` and `part` as given, and for each of `abstentions`, `broker_non_votes` and `withheld`, an `effect` and a `quote`:
+For **every** item, give exactly one entry, with its `number` copied exactly as given and `part` as an empty string, and for each of `abstentions`, `broker_non_votes` and `withheld`, an `effect` and a `quote`:
 
 - `counted_against`: the proxy says it has the same effect as a vote against.
 - `no_effect`: the proxy says it has no effect on the outcome, or isn't counted as a vote cast.
