@@ -198,7 +198,10 @@ def test_proxy_searchable(conn: psycopg.Connection, tmp_path: Path) -> None:
     (ctx.raw_dir / "0000320193-26-000001.htm").write_bytes(b"x" * 10240)
     (ctx.text_dir / "0000320193-26-000001.txt").write_text("word " * 300, encoding="utf-8")
     assert _eval(conn, "proxy_searchable", meeting, ctx)[0] == "meets"
-    (ctx.text_dir / "0000320193-26-000001.txt").write_text("word " * 50, encoding="utf-8")
+    # Tuned on the 2026 proxies: the lowest text proxy has 61 words per 10 KB.
+    (ctx.text_dir / "0000320193-26-000001.txt").write_text("word " * 25, encoding="utf-8")
+    assert _eval(conn, "proxy_searchable", meeting, ctx)[0] == "meets"
+    (ctx.text_dir / "0000320193-26-000001.txt").write_text("word " * 10, encoding="utf-8")
     assert _eval(conn, "proxy_searchable", meeting, ctx)[0] == "misses"
 
 

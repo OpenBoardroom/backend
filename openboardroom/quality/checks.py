@@ -35,8 +35,10 @@ BANNED_WORDS = ("violation", "failed to", "non-compliant", "should")
 DEADLINE_BUSINESS_DAYS = 4
 FREQUENCY_DAYS = 150
 # Words of converted text per 10 KB of raw document below which a proxy is
-# likely scanned images (spec: a starting point, tuned on the 2026 proxies).
-WORDS_PER_10KB = 200
+# likely scanned images. Tuned on the 2026 proxies (spec: "so that every text
+# proxy meets it"): all 96 are text, the lowest at 61 words per 10 KB (heavy
+# markup, 61,192 words); a scanned proxy has almost none.
+WORDS_PER_10KB = 20
 _NOT_APPLICABLE_CATEGORIES = {"auditor_ratification"}
 _FREQUENCY = re.compile(
     r"(?is)\b(board|directors|company)\b.{0,200}?\b(determined|decided|will hold|intends to hold)"
