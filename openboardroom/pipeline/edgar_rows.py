@@ -77,3 +77,30 @@ def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row)
     ).fetchone()
     # xmax = 0 only for a row this statement inserted.
     return inserted[0] if inserted and inserted[1] else None
+
+
+def fill_item_tags(conn: psycopg.Connection, rows: list[Row]) -> int:
+    """Fill in EDGAR's item tag for stored filings that have none (BR-35).
+
+    Discovery reads every row of a company's submissions; a filing stored
+    before tags were kept, or one it doesn't keep (an 8-K whose tag omits
+    5.07), gets its tag here.
+
+    Args:
+        conn: Connection with write access.
+        rows: Submissions rows just read.
+
+    Returns:
+        How many filings were updated.
+    """
+    tagged = [(row.accession, row.items) for row in rows if row.items]
+    if not tagged:
+        return 0
+    return conn.execute(
+        """
+        update filings f set edgar_items = v.items
+        from unnest(%s::text[], %s::text[]) as v(accession, items)
+        where f.accession = v.accession and f.edgar_items is null
+        """,
+        ([a for a, _ in tagged], [i for _, i in tagged]),
+    ).rowcount

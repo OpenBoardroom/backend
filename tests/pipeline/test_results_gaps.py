@@ -235,3 +235,17 @@ def test_candidate_documents_are_cached(conn: psycopg.Connection, tmp_path: Path
     with second.client() as client:
         discover(conn, client, *SEASON, today=date(2026, 6, 11), cache_dir=cache)
     assert "crm-20260527.htm" not in second.requested
+
+
+def test_rerun_fills_the_tag_of_a_stored_untagged_filing(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _salesforce(conn, tmp_path)
+    _discover(conn, _edgar(results=RESULTS_DOC, other=OTHER_DOC), date(2026, 6, 10))
+    conn.execute("update filings set edgar_items = null where accession = %s", (RESULTS,))
+
+    _discover(conn, _edgar(results=RESULTS_DOC, other=OTHER_DOC), date(2026, 6, 20))
+
+    assert conn.execute(
+        "select edgar_items from filings where accession = %s", (RESULTS,)
+    ).fetchone() == ("5.02,9.01",)
