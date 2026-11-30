@@ -1,8 +1,8 @@
 """A season's vote-disclosure tallies: per check, and optionally per company (BR-35).
 
 Counts only, never a score or a ranking: one number per company reads as a
-judgment. Only misses a person confirmed count as misses; pending and
-unclear results are shown as awaiting review.
+judgment. Only misses a person confirmed count as misses; unclear results
+never do, and pending ones are shown as awaiting review.
 """
 
 from dataclasses import dataclass
@@ -19,7 +19,7 @@ _COUNTS = """
     count(*),
     count(distinct dc.company_id),
     count(*) filter (where dc.outcome = 'meets'),
-    count(*) filter (where dc.outcome in ('misses', 'unclear') and r.decision = 'confirmed'),
+    count(*) filter (where dc.outcome = 'misses' and r.decision = 'confirmed'),
     count(*) filter (where dc.outcome = 'not_applicable'),
     count(*) filter (where dc.outcome in ('misses', 'unclear') and r.decision is null)
 """

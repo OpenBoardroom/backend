@@ -69,3 +69,13 @@ def test_report_has_no_score(conn: psycopg.Connection, tmp_path: Path) -> None:
     assert "Not checked: OOS (proxy out of scope)" in text
     for banned in ("%", "score", "total", "rank"):
         assert banned not in text.lower(), banned
+
+
+def test_only_confirmed_misses_count(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn, tmp_path)
+    conn.execute(
+        "insert into disclosure_check_reviews (disclosure_check_id, decision, reviewer, reason) "
+        "select id, 'confirmed', 'quinn', 'legacy' from disclosure_checks "
+        "where check_id = 'results_tagged' and outcome = 'unclear'"
+    )
+    assert _row(tally(conn, 2026, TODAY), "results_tagged").confirmed_misses == 0

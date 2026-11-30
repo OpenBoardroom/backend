@@ -197,6 +197,12 @@ def decide(
         raise QualityError(f"check result {check_row_id} is superseded; review the live one")
     if row[0] in ("meets", "not_applicable"):
         raise QualityError(f"check result {check_row_id} is {row[0]} and needs no review")
+    if row[0] == "unclear" and decision == "confirmed":
+        # Unclear evidence states no shortfall, only what couldn't be decided; fix
+        # the data and re-run, or dismiss it (spec: unclear never counts as a miss).
+        raise QualityError(
+            f"check result {check_row_id} is unclear: dismiss it, or fix the data and re-run"
+        )
     review = conn.execute(
         "insert into disclosure_check_reviews (disclosure_check_id, decision, reviewer, reason) "
         "values (%s, %s, %s, %s) returning id",
@@ -206,15 +212,34 @@ def decide(
     return review[0]
 
 
+def pending_for_meeting(
+    conn: psycopg.Connection, meeting_id: int, check_id: str, outcome: str
+) -> list[PendingCheck]:
+    """The pending results a batch decision would cover, for the reviewer to see first.
+
+    Args:
+        conn: Database connection.
+        meeting_id: The meeting.
+        check_id: The check.
+        outcome: The outcome.
+
+    Returns:
+        The results.
+    """
+    return [p for p in pending(conn) if p.meeting_id == meeting_id and p.check_id == check_id
+            and p.outcome == outcome]  # fmt: skip
+
+
 def decide_meeting(
     conn: psycopg.Connection,
     meeting_id: int,
     check_id: str,
+    outcome: str,
     decision: Decision,
     reviewer: str,
     reason: str,
 ) -> int:
-    """Decide every pending result of one check at one meeting, with one reason.
+    """Decide every pending result of one check and outcome at one meeting, with one reason.
 
     One extraction gap shouldn't mean a dozen identical reviews; each row still
     gets its own review record.
@@ -223,6 +248,7 @@ def decide_meeting(
         conn: Connection with write access.
         meeting_id: The meeting.
         check_id: The check.
+        outcome: Only results with this outcome (the one the reviewer saw).
         decision: As for ``decide``.
         reviewer: Who decided.
         reason: Why; required.
@@ -230,7 +256,7 @@ def decide_meeting(
     Returns:
         How many results were decided.
     """
-    ids = [p.id for p in pending(conn) if p.meeting_id == meeting_id and p.check_id == check_id]
+    ids = [p.id for p in pending_for_meeting(conn, meeting_id, check_id, outcome)]
     for check_row_id in ids:
         decide(conn, check_row_id, decision, reviewer, reason)
     return len(ids)

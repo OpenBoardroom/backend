@@ -102,3 +102,14 @@ def test_changed_result_supersedes(conn: psycopg.Connection, tmp_path: Path) -> 
         "select outcome from disclosure_checks where check_id = 'vote_required_stated' "
         "and superseded_at is null order by id"
     ).fetchall() == [("meets",), ("meets",)]
+
+
+def test_subjects_that_leave_scope_are_superseded(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn)
+    _run(conn, tmp_path)
+    before = _live(conn)
+    conn.execute("update meetings set meeting_date = '2026-12-20'")  # not yet held
+
+    _run(conn, tmp_path)
+
+    assert before > 0 and _live(conn) == 0

@@ -239,14 +239,15 @@ For a results filing neither path finds, add it by hand: `uv run obr discover --
 
 **How results work:**
 - Every check records a result for every subject (meeting, item, results filing or proxy) in a season's held meetings, passes included. The four outcomes are `meets`, `misses`, `not_applicable` and `unclear`.
-- A person confirms or dismisses every `misses` and `unclear` with a reason, and only confirmed misses count.
+- A person confirms or dismisses every `misses` with a reason, and only confirmed misses count. An `unclear` result never counts as a miss.
+- A subject that leaves a season's scope (a meeting moved, or a results filing replaced by the one vote results link to) has its results superseded on the next run.
 - Rerunning leaves unchanged results and their reviews alone. A changed result gets a new row, and the old one and its reviews are kept.
 - Evidence comes from fixed templates with only facts filled in, never a judgment.
 
 | Command | What it does |
 |---|---|
 | `uv run obr quality check [--season YYYY]` | Run every check over the season. Run `obr discover` first, so EDGAR item tags are stored |
-| `uv run obr quality review [--season YYYY] [--check ID]` | Walk the results waiting for review: confirm, dismiss, decide one check for a whole meeting, skip, or quit. Needs `OBR_REVIEWER`, and every decision needs a reason |
+| `uv run obr quality review [--season YYYY] [--check ID]` | Walk the results waiting for review: confirm, dismiss, decide one check for a whole meeting, skip, or quit. A whole-meeting decision lists the results it covers, all with the same outcome as the one shown, and asks before deciding. An `unclear` result can only be dismissed, because its evidence states no shortfall; fix the data and re-run instead. Needs `OBR_REVIEWER`, and every decision needs a reason |
 | `uv run obr quality show TICKER [--season YYYY]` | Print a company's results and their review states |
 | `uv run obr quality report --season YYYY [--by-company]` | Counts per check: subjects, companies, meets, confirmed misses, not applicable, and awaiting review. There is no score or ranking. Companies with no held meeting are listed separately as not checked |
 

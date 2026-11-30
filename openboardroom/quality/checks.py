@@ -40,9 +40,20 @@ FREQUENCY_DAYS = 150
 # markup, 61,192 words); a scanned proxy has almost none.
 WORDS_PER_10KB = 20
 _NOT_APPLICABLE_CATEGORIES = {"auditor_ratification"}
+# A decision, about say on pay, naming a frequency, in either order, within one
+# sentence. Each part is required, and "annual" may not be "annual meeting":
+# "directors, each of whom will hold office until the annual meeting" is not a
+# frequency decision (final review). Tested on the real 2026 wordings.
+_SUBJECT = r"(say[\s-]+on[\s-]+pay|advisory\s+votes?|executive\s+compensation|frequency)"
+_HOW_OFTEN = (
+    r"(every\s+(one|two|three|1|2|3)\s+years?|every\s+year|each\s+year"
+    r"|annual(ly)?(?!\s+meetings?))"
+)
+_SAME_SENTENCE = r"[^.]{0,200}?"
 _FREQUENCY = re.compile(
-    r"(?is)\b(board|directors|company)\b.{0,200}?\b(determined|decided|will hold|intends to hold)"
-    r"\b.{0,200}?\b(every\s+(one|two|three|1|2|3)\s+years?|every\s+year|each\s+year|annual(ly)?)\b"
+    rf"(?is)\b(determined|decided|resolved)\b{_SAME_SENTENCE}"
+    rf"(\b{_SUBJECT}\b{_SAME_SENTENCE}\b{_HOW_OFTEN}\b"
+    rf"|\b{_HOW_OFTEN}\b{_SAME_SENTENCE}\b{_SUBJECT}\b)"
 )
 _AMENDS = re.compile(
     r"(?is)amends\s+the\s+current\s+report\s+on\s+form\s+8-k\s+filed\b.{0,120}?\bon\s+"
@@ -123,14 +134,17 @@ def _earliest_results(conn: psycopg.Connection, meeting: Meeting) -> ResultsFili
     if linked is None or earliest is None or earliest >= linked.filed_at:
         return linked
     first = conn.execute(
-        "select id from filings where company_id = %s and form in ('8-K', '8-K/A') "
-        "and filed_at::date = %s order by id limit 1",
+        "select id, accession, form, stage, edgar_items, source_url from filings "
+        "where company_id = %s and form in ('8-K', '8-K/A') and filed_at::date = %s "
+        "order by id limit 1",
         (meeting.company_id, earliest),
     ).fetchone()
     assert first is not None
-    return ResultsFiling(first[0], linked.company_id, linked.accession, linked.form, earliest,
-                         linked.stage, linked.edgar_items, linked.source_url, linked.meeting_id,
-                         linked.competing)  # fmt: skip
+    filing_id, accession, form, stage, items, url = first
+    # The earliest filing's own accession and link, so the evidence's date and
+    # its source agree (final review).
+    return ResultsFiling(filing_id, linked.company_id, accession, form, earliest, stage, items,
+                         url, linked.meeting_id, linked.competing)  # fmt: skip
 
 
 TIMELY = "Results filed {filed} ({days} business days after the {meeting} meeting)"
@@ -171,8 +185,8 @@ def _results_filed(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext
 # Says where we looked: a company may also disclose the decision in a 10-Q or
 # 10-K (verify), which this check doesn't read, so a reviewer checks those.
 FREQUENCY_MISSING = (
-    "No decision on say-on-pay frequency found in an 8-K or 8-K/A filed within 150 days of the "
-    "{meeting} meeting; 10-Q and 10-K filings were not searched"
+    "No decision on say-on-pay frequency found in {accessions} (the 8-Ks and 8-K/As stored for "
+    "the 150 days after the {meeting} meeting); 10-Q and 10-K filings were not searched"
 )
 
 
@@ -190,15 +204,22 @@ def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) ->
         "and form in ('8-K', '8-K/A') and filed_at::date between %s and %s order by filed_at",
         (meeting.company_id, meeting.meeting_date, last),
     ).fetchall()
+    unread = False
     for accession, filed, url in filings:
         text = _text(ctx, accession)
-        if text is not None and _FREQUENCY.search(text):
+        if text is None:
+            unread = True
+        elif _FREQUENCY.search(text):
             return CheckResult(
                 "meets", f"Decision on say-on-pay frequency disclosed in {accession} ({filed})", url
             )
     if ctx.today <= last:
         return CheckResult("unclear", "150 days after the meeting haven't passed", None)
-    return CheckResult("misses", FREQUENCY_MISSING.format(meeting=meeting.meeting_date), None)
+    if unread:
+        return CheckResult("unclear", "A filing in the 150 days isn't in the text cache", None)
+    read = ", ".join(accession for accession, _, _ in filings) or "no filings"
+    evidence = FREQUENCY_MISSING.format(accessions=read, meeting=meeting.meeting_date)
+    return CheckResult("misses", evidence, None)
 
 
 REQUIRED_MISSING = "No vote standard stated for item {number} ({title})"
@@ -305,7 +326,11 @@ def _standalone(conn: psycopg.Connection, filing: ResultsFiling, ctx: CheckConte
     if found is None:
         return CheckResult("unclear", "What the 8-K/A amends isn't stated in a form we read",
                            filing.source_url)  # fmt: skip
-    amended = date(int(found[3]), _MONTHS.index(found[1]) + 1, int(found[2]))
+    try:
+        amended = date(int(found[3]), _MONTHS.index(found[1].title()) + 1, int(found[2]))
+    except ValueError:
+        return CheckResult("unclear", "The amended filing's date can't be read",
+                           filing.source_url)  # fmt: skip
     original = conn.execute(
         """
         select 1 from filings f where f.company_id = %s and f.form in ('8-K', '8-K/A')
@@ -351,6 +376,7 @@ CHECKS: tuple[Check, ...] = (
     Check("frequency_decision_disclosed", "required", "meeting",
           "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days",
           _frequency, (FREQUENCY_MISSING, "No say-on-pay frequency vote at this meeting",
+                       "A filing in the 150 days isn't in the text cache",
                        "Decision on say-on-pay frequency disclosed in {accession} ({filed})",
                        "150 days after the meeting haven't passed")),
     Check("vote_required_stated", "required", "item",
@@ -375,7 +401,8 @@ CHECKS: tuple[Check, ...] = (
     Check("results_standalone", "practice", "filing", "Results are in their own filing",
           _standalone, (STANDALONE_MISSING, "Results filed in their own 8-K ({accession})",
                         "Amends the results 8-K filed {date}",
-                        "What the 8-K/A amends isn't stated in a form we read")),
+                        "What the 8-K/A amends isn't stated in a form we read",
+                        "The amended filing's date can't be read")),
     Check("outcome_stated", "practice", "item", "Each item's outcome is stated in words",
           _outcome, ("Outcome stated for item {number}", "No outcome stated for item {number}",
                      "No results stored for item {number}", "Item {number} was not presented")),

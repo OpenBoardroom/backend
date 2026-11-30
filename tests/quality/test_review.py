@@ -90,13 +90,13 @@ def test_decide_meeting_only_touches_pending_misses(
     already = _row(conn, "vote_counting_stated", "misses")
     decide(conn, already, "dismissed", "quinn", "stated in the voting section")
 
-    decided = decide_meeting(conn, meeting_id, "vote_required_stated", "confirmed", "quinn",
-                             "No vote standard anywhere in the proxy")  # fmt: skip
+    decided = decide_meeting(conn, meeting_id, "vote_required_stated", "misses", "confirmed",
+                             "quinn", "No vote standard anywhere in the proxy")  # fmt: skip
 
     assert decided == 1  # item 2 only; item 1 now meets
     meets = _row(conn, "vote_required_stated", "meets")
     assert review_state(conn, meets) == "not_needed"
-    assert decide_meeting(conn, meeting_id, "vote_counting_stated", "confirmed", "quinn",
+    assert decide_meeting(conn, meeting_id, "vote_counting_stated", "misses", "confirmed", "quinn",
                           "r") == 1  # fmt: skip
     assert review_state(conn, already) == "dismissed"
 
@@ -106,3 +106,26 @@ def test_unknown_result_ids(conn: psycopg.Connection) -> None:
         review_state(conn, 999_999)
     with pytest.raises(QualityError, match="no check result"):
         decide(conn, 999_999, "confirmed", "quinn", "r")
+
+
+def test_unclear_can_be_dismissed_not_confirmed(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn, tmp_path)
+    unclear = _row(conn, "results_tagged", "unclear")
+    with pytest.raises(QualityError, match="unclear"):
+        decide(conn, unclear, "confirmed", "quinn", "r")
+    decide(conn, unclear, "dismissed", "quinn", "tag not stored yet")
+
+
+def test_decide_meeting_keeps_to_one_outcome(conn: psycopg.Connection, tmp_path: Path) -> None:
+    meeting_id = _seed(conn, tmp_path)
+    rows = conn.execute(
+        "select id from disclosure_checks where check_id = 'vote_required_stated' "
+        "and superseded_at is null order by id"
+    ).fetchall()
+    conn.execute("update disclosure_checks set outcome = 'unclear' where id = %s", (rows[0][0],))
+
+    decided = decide_meeting(conn, meeting_id, "vote_required_stated", "misses", "confirmed",
+                             "quinn", "none in the proxy")  # fmt: skip
+
+    assert decided == 1
+    assert review_state(conn, rows[0][0]) == "pending"

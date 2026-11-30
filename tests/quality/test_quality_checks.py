@@ -114,8 +114,9 @@ def test_frequency_decision_disclosed(conn: psycopg.Connection, tmp_path: Path) 
                  _ctx(tmp_path, date(2026, 6, 3)))[0] == "unclear"  # fmt: skip
     assert _eval(conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path)) == (
         "misses",
-        "No decision on say-on-pay frequency found in an 8-K or 8-K/A filed within 150 days of "
-        "the 2026-02-24 meeting; 10-Q and 10-K filings were not searched",
+        "No decision on say-on-pay frequency found in 0001140361-26-006577 (the 8-Ks and 8-K/As "
+        "stored for the 150 days after the 2026-02-24 meeting); 10-Q and 10-K filings were not "
+        "searched",
     )
     text.write_text(
         "Item 5.07\nIn light of the vote, the Board determined to hold an advisory vote on "
@@ -277,3 +278,106 @@ def test_withdrawn_items_and_competing_filings(conn: psycopg.Connection, tmp_pat
 def test_unknown_check_id() -> None:
     with pytest.raises(KeyError):
         by_id("no_such_check")
+
+
+# --- Final-review fixes -------------------------------------------------------------
+
+
+def test_director_terms_are_not_a_frequency_decision(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    meeting = _seed(conn)
+    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    add_8k(conn, "0001104659-26-111970", "2026-02-25")
+    (tmp_path / "text").mkdir(exist_ok=True)
+    (tmp_path / "text" / "0001104659-26-111970.txt").write_text(
+        "Item 5.07\nThe stockholders elected the directors, each of whom will hold office until "
+        "the annual meeting of stockholders in 2027.\n",
+        encoding="utf-8",
+    )
+    assert _eval(conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path))[0] == "misses"
+
+
+def test_frequency_evidence_names_what_was_read(conn: psycopg.Connection, tmp_path: Path) -> None:
+    meeting = _seed(conn)
+    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    add_8k(conn, "0001140361-26-006577", "2026-02-25")
+    add_8k(conn, "0001140361-26-006578", "2026-03-02")
+    ctx = _ctx(tmp_path)
+    (ctx.text_dir / "0001140361-26-006577.txt").write_text("Item 5.07\nvotes\n", encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "unclear"  # no text
+    (ctx.text_dir / "0001140361-26-006578.txt").write_text("Item 8.01\n", encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "misses",
+        "No decision on say-on-pay frequency found in 0001140361-26-006577, "
+        "0001140361-26-006578 (the 8-Ks and 8-K/As stored for the 150 days after the "
+        "2026-02-24 meeting); 10-Q and 10-K filings were not searched",
+    )
+
+
+def test_timely_evidence_links_the_filing_it_dates(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    meeting = _seed(conn, date(2026, 2, 26))
+    final = add_8k(conn, "0000320193-26-000102", "2026-03-20")
+    add_8k(conn, "0000320193-26-000101", "2026-03-05")
+    conn.execute("update filings set source_url = 'https://x/prelim' "
+                 "where accession = '0000320193-26-000101'")  # fmt: skip
+    conn.execute(
+        "insert into vote_results (ballot_item_id, votes_for, outcome, source_filing_id) "
+        "values (%s, 1, 'passed', %s)",
+        (_items(conn)[1].ballot_item_id, final),
+    )
+    result = by_id("results_timely").evaluate(conn, meeting, _ctx(tmp_path))
+    assert result.source_url == "https://x/prelim"
+
+
+def test_amendment_dates_in_capitals_and_impossible_dates(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    ctx = _ctx(tmp_path)
+    meeting = _seed(conn)
+    amendment = add_8k(conn, "0001193125-26-161599", "2026-02-27")
+    conn.execute("update filings set form = '8-K/A' where id = %s", (amendment,))
+    amended = replace(_filing(conn, meeting), form="8-K/A")
+    text = ctx.text_dir / "0001193125-26-161599.txt"
+    text.write_text("THIS FORM 8-K/A AMENDS THE CURRENT REPORT ON FORM 8-K FILED ON DECEMBER 11, "
+                    "2025.", encoding="utf-8")  # fmt: skip
+    assert _eval(conn, "results_standalone", amended, ctx)[0] == "misses"
+    text.write_text("amends the Current Report on Form 8-K filed on February 30, 2026.",
+                    encoding="utf-8")  # fmt: skip
+    assert _eval(conn, "results_standalone", amended, ctx)[0] == "unclear"
+
+
+@pytest.mark.parametrize(
+    ("sentence", "decided"),
+    [
+        # Real 2026 8-Ks: Uber, ServiceNow, GM.
+        (
+            "the Company has determined to hold annual advisory votes on executive compensation.",
+            True,
+        ),
+        (
+            "the Board has determined that it will hold future advisory votes on executive "
+            "compensation annually.",
+            True,
+        ),
+        (
+            "the Board has determined to hold an advisory vote to approve the compensation of GM's "
+            "named executive officers every year.",
+            True,
+        ),
+        # A 2025 8-K: a pay decision, then the next sentence mentions an annual preference.
+        (
+            "the Committee decided to maintain that approach to executive compensation for the "
+            "2024 compensation program. At the 2023 Annual Meeting, our shareholders indicated a "
+            "preference for an annual vote.",
+            False,
+        ),
+        ("the directors, each of whom will hold office until the annual meeting.", False),
+    ],
+)
+def test_frequency_decision_wording(sentence: str, decided: bool) -> None:
+    from openboardroom.quality.checks import _FREQUENCY  # pyright: ignore[reportPrivateUsage]
+
+    assert (_FREQUENCY.search(sentence) is not None) is decided

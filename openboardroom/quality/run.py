@@ -73,9 +73,28 @@ def run_checks(
     for filing in scope.results_filings(conn, season, today):
         subjects += [_subject(c, filing, filing.company_id, "filing_id", filing.filing_id)
                      for c in CHECKS if c.subject == "filing"]  # fmt: skip
+    seen: set[tuple[str, str, int]] = set()
     for check, subject, company_id, column, subject_id in subjects:
+        seen.add((check.id, column, subject_id))
         with conn.transaction():
             result = check.evaluate(conn, subject, ctx)
             recorded[record(conn, check, season, company_id, column, subject_id, result)] += 1
         outcomes[result.outcome] += 1
+    # A subject no longer in scope (a meeting moved out of the season, a results
+    # filing replaced by the one vote results link to) would otherwise stay live
+    # beside its replacement and be counted twice (final review).
+    live = conn.execute(
+        "select id, check_id, meeting_id, ballot_item_id, filing_id from disclosure_checks "
+        "where season = %s and superseded_at is null",
+        (season,),
+    ).fetchall()
+    stale = [
+        row_id for row_id, check_id, meeting_id, item_id, filing_id in live
+        if not {(check_id, "meeting_id", meeting_id), (check_id, "ballot_item_id", item_id),
+                (check_id, "filing_id", filing_id)} & seen
+    ]  # fmt: skip
+    if stale:
+        conn.execute(
+            "update disclosure_checks set superseded_at = now() where id = any(%s)", (stale,)
+        )
     return RunResult(recorded["new"], recorded["unchanged"], recorded["changed"], dict(outcomes))

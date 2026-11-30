@@ -22,6 +22,7 @@ from openboardroom.quality.store import (
     decide,
     decide_meeting,
     pending,
+    pending_for_meeting,
     review_state,
 )
 
@@ -83,15 +84,22 @@ def review_session(
                 decided += 1
                 break
             if choice == "m" and item.meeting_id is not None:
-                which = ask("confirm or dismiss for the whole meeting? [c/d] > ").strip().lower()
+                batch = pending_for_meeting(conn, item.meeting_id, item.check_id, item.outcome)
+                print(f"  {len(batch)} {item.outcome} results of {item.check_id} at this meeting:",
+                      file=out)  # fmt: skip
+                for other in batch:
+                    print(f"    {other.subject_label}: {other.evidence}", file=out)
+                if ask("decide all of these? [y/n] > ").strip().lower() != "y":
+                    continue
+                which = ask("confirm or dismiss them? [c/d] > ").strip().lower()
                 if which not in ("c", "d"):
                     continue
                 reason = _reason(ask, out)
                 if reason is None:
                     continue
                 decision = "confirmed" if which == "c" else "dismissed"
-                decided += decide_meeting(conn, item.meeting_id, item.check_id, decision,
-                                          reviewer, reason)  # fmt: skip
+                decided += decide_meeting(conn, item.meeting_id, item.check_id, item.outcome,
+                                          decision, reviewer, reason)  # fmt: skip
                 break
     return decided
 

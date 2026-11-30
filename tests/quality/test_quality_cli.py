@@ -88,7 +88,7 @@ def test_review_session_decides_a_meeting(conn: psycopg.Connection, tmp_path: Pa
     seed_filing(conn, "0000320193-26-000001", stage="published", meeting_date=date(2026, 2, 24))
     conn.execute("update ballot_items set published_at = now(), vote_standard_text = null")
     run_checks(conn, 2026, TODAY, tmp_path / "text", tmp_path / "raw")
-    script = iter(["m", "c", "no vote standards anywhere"] + ["q"] * 20)
+    script = iter(["m", "y", "c", "no vote standards anywhere"] + ["q"] * 20)
 
     decided = quality_cli.review_session(
         conn,
@@ -118,7 +118,7 @@ def test_review_session_skips_quits_and_rejects_bad_choices(
     conn.execute("update ballot_items set published_at = now(), vote_standard_text = null")
     run_checks(conn, 2026, TODAY, tmp_path / "text", tmp_path / "raw")
     # skip the first; on the second, a bad meeting choice, then a blank reason, then quit.
-    script = iter(["s", "m", "x", "m", "c", " ", "q"])
+    script = iter(["s", "m", "n", "m", "y", "x", "m", "y", "c", " ", "q"])
     out = io.StringIO()
 
     decided = quality_cli.review_session(

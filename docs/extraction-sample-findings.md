@@ -399,10 +399,20 @@ Two 2026 results filings had been missed because discovery trusted EDGAR's index
 | `outcome_stated` | IBM 8, KO 7, CRM 6, DIS 6, LOW 6, MRK 5, XOM 5, BA 5, MCD 5, BRK-B 4, AXP 4, TXN 3, LIN 1 |
 | `vote_counting_stated` | IBM 7, LIN 5, LOW 1 (likely extraction gaps; check the proxies) |
 | `vote_standard_plain` | DIS 1, UNH 1, T 1 |
-| `frequency_decision_disclosed` | BRK-B 1, QCOM 1. Neither company's 8-K mentions frequency. A 10-Q or 10-K may carry the decision **(verify)**, and the evidence says those weren't searched |
+| `frequency_decision_disclosed` | BRK-B 1, QCOM 1. Neither company's 8-K mentions frequency. A 10-Q or 10-K may carry the decision **(verify)**, and the evidence names the filings read and says those weren't searched |
 | `vote_required_stated` | DIS 1 (item 3, say on pay: the proxy states no threshold) |
 | `results_tagged` | CRM 1 (EDGAR item tag `5.02,9.01`) |
 | `results_standalone` | BNY 1 (results in an amendment to its 2025-12-11 8-K) |
 
 The reviews are Quinn's: `uv run obr quality review --season 2026`, one check at a time with `--check`.
+
+**Final-review fixes (same day).** Each was fixed test-first.
+- **The frequency check** now needs a decision, its subject (say on pay) and a frequency within one sentence, in either order. Its first version matched "directors, each of whom will hold office until the annual meeting", a pass that would never have been reviewed. Over all cached 8-Ks it now matches exactly Uber's, ServiceNow's and GM's decisions, and the director wording no longer matches.
+- **Results that leave scope** are superseded on the next run.
+- **An `unclear` result** can't be confirmed, and never counts as a miss.
+- **A whole-meeting decision** lists its results and keeps to one outcome.
+- **The timely evidence** links the filing it dates.
+- **An amendment note in capitals** no longer stops the run.
+
+The rerun leaves 86 results awaiting review.
 
