@@ -544,6 +544,19 @@ def test_amendment_dates_in_capitals_and_impossible_dates(
             False,
         ),
         ("the directors, each of whom will hold office until the annual meeting.", False),
+        # Real 2026 8-K: Qualcomm (BR-45; a false miss before "will continue to hold").
+        (
+            "Based on these results, and consistent with the Company’s recommendation and past "
+            "practice, the Company will continue to hold an advisory vote on executive "
+            "compensation annually.",
+            True,
+        ),
+        ("the Company intends to hold say-on-pay votes every year.", True),
+        (
+            "The Company will hold its 2027 annual meeting, at which an advisory vote on "
+            "executive compensation will be held.",
+            False,
+        ),
     ],
 )
 def test_frequency_decision_wording(sentence: str, decided: bool) -> None:

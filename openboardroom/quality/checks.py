@@ -50,8 +50,12 @@ _HOW_OFTEN = (
     r"|annual(ly)?(?!\s+meetings?))"
 )
 _SAME_SENTENCE = r"[^.]{0,200}?"
+# "Will continue to hold" and "intends to hold" state a decision too: Qualcomm's
+# 2026 8-K says "the Company will continue to hold an advisory vote on executive
+# compensation annually" (BR-45).
+_DECIDED = r"(determined|decided|resolved|will\s+(continue\s+to\s+)?hold|intends\s+to\s+hold)"
 _FREQUENCY = re.compile(
-    rf"(?is)\b(determined|decided|resolved)\b{_SAME_SENTENCE}"
+    rf"(?is)\b{_DECIDED}\b{_SAME_SENTENCE}"
     rf"(\b{_SUBJECT}\b{_SAME_SENTENCE}\b{_HOW_OFTEN}\b"
     rf"|\b{_HOW_OFTEN}\b{_SAME_SENTENCE}\b{_SUBJECT}\b)"
 )
