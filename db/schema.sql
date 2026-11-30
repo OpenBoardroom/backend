@@ -243,6 +243,24 @@ ALTER TABLE public.data_quality_notes ALTER COLUMN id ADD GENERATED ALWAYS AS ID
 
 
 --
+-- Name: disclosure_check_definitions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.disclosure_check_definitions (
+    check_id text NOT NULL,
+    tier text NOT NULL,
+    phase text NOT NULL,
+    subject text NOT NULL,
+    basis text NOT NULL,
+    CONSTRAINT disclosure_check_definitions_basis_check CHECK ((basis <> ''::text)),
+    CONSTRAINT disclosure_check_definitions_check_id_check CHECK ((check_id ~ '^[a-z_]+$'::text)),
+    CONSTRAINT disclosure_check_definitions_phase_check CHECK ((phase = ANY (ARRAY['proxy'::text, 'results'::text]))),
+    CONSTRAINT disclosure_check_definitions_subject_check CHECK ((subject = ANY (ARRAY['meeting'::text, 'item'::text, 'filing'::text, 'proxy'::text]))),
+    CONSTRAINT disclosure_check_definitions_tier_check CHECK ((tier = ANY (ARRAY['required'::text, 'practice'::text])))
+);
+
+
+--
 -- Name: disclosure_check_reviews; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -306,6 +324,136 @@ CREATE TABLE public.disclosure_checks (
 
 ALTER TABLE public.disclosure_checks ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
     SEQUENCE NAME public.disclosure_checks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: disclosure_disputes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.disclosure_disputes (
+    id bigint NOT NULL,
+    finding_id bigint NOT NULL,
+    raised_by text NOT NULL,
+    summary text NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    closed_at timestamp with time zone,
+    outcome text,
+    close_reason text,
+    CONSTRAINT disclosure_disputes_close_reason_check CHECK (((close_reason IS NULL) OR (close_reason <> ''::text))),
+    CONSTRAINT disclosure_disputes_closed_check CHECK ((((closed_at IS NULL) = (outcome IS NULL)) AND ((outcome IS NULL) = (close_reason IS NULL)))),
+    CONSTRAINT disclosure_disputes_outcome_check CHECK ((outcome = ANY (ARRAY['upheld'::text, 'withdrawn'::text]))),
+    CONSTRAINT disclosure_disputes_raised_by_check CHECK ((raised_by = ANY (ARRAY['company'::text, 'public'::text, 'reviewer'::text]))),
+    CONSTRAINT disclosure_disputes_summary_check CHECK ((summary <> ''::text))
+);
+
+
+--
+-- Name: disclosure_disputes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.disclosure_disputes ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.disclosure_disputes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: disclosure_finding_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.disclosure_finding_events (
+    id bigint NOT NULL,
+    finding_id bigint NOT NULL,
+    status text NOT NULL,
+    at timestamp with time zone DEFAULT now() NOT NULL,
+    disclosure_check_id bigint,
+    reason text,
+    actor text NOT NULL,
+    CONSTRAINT disclosure_finding_events_actor_check CHECK ((actor <> ''::text)),
+    CONSTRAINT disclosure_finding_events_reason_check CHECK (((reason IS NULL) OR (reason <> ''::text))),
+    CONSTRAINT disclosure_finding_events_reason_required CHECK (((status <> ALL (ARRAY['withdrawn'::text, 'disputed'::text])) OR (reason IS NOT NULL))),
+    CONSTRAINT disclosure_finding_events_status_check CHECK ((status = ANY (ARRAY['verified'::text, 'resolved'::text, 'disputed'::text, 'withdrawn'::text])))
+);
+
+
+--
+-- Name: disclosure_finding_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.disclosure_finding_events ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.disclosure_finding_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: disclosure_findings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.disclosure_findings (
+    id bigint NOT NULL,
+    check_id text NOT NULL,
+    tier text NOT NULL,
+    season integer NOT NULL,
+    company_id bigint NOT NULL,
+    meeting_id bigint,
+    ballot_item_id bigint,
+    filing_id bigint,
+    first_verified_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT disclosure_findings_check_id_check CHECK ((check_id ~ '^[a-z_]+$'::text)),
+    CONSTRAINT disclosure_findings_one_subject CHECK ((num_nonnulls(meeting_id, ballot_item_id, filing_id) = 1)),
+    CONSTRAINT disclosure_findings_season_check CHECK (((season >= 2000) AND (season <= 2100))),
+    CONSTRAINT disclosure_findings_tier_check CHECK ((tier = ANY (ARRAY['required'::text, 'practice'::text])))
+);
+
+
+--
+-- Name: disclosure_findings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.disclosure_findings ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.disclosure_findings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: disclosure_reports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.disclosure_reports (
+    id bigint NOT NULL,
+    finding_id bigint NOT NULL,
+    channel text NOT NULL,
+    reported_at timestamp with time zone NOT NULL,
+    CONSTRAINT disclosure_reports_channel_check CHECK ((channel <> ''::text))
+);
+
+
+--
+-- Name: disclosure_reports_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.disclosure_reports ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.disclosure_reports_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -643,6 +791,146 @@ CREATE VIEW public.published_ballot_items WITH (security_barrier='true') AS
 
 
 --
+-- Name: published_disclosure_checks; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_checks WITH (security_barrier='true') AS
+ SELECT check_id,
+    tier,
+    phase,
+    subject,
+    basis
+   FROM public.disclosure_check_definitions;
+
+
+--
+-- Name: published_disclosure_counts; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_counts WITH (security_barrier='true') AS
+ WITH finding_status AS (
+         SELECT DISTINCT ON (disclosure_finding_events.finding_id) disclosure_finding_events.finding_id,
+            disclosure_finding_events.status
+           FROM public.disclosure_finding_events
+          ORDER BY disclosure_finding_events.finding_id, disclosure_finding_events.id DESC
+        ), live AS (
+         SELECT dc.season,
+            dc.check_id,
+            dc.tier,
+            dc.company_id,
+            dc.outcome,
+            ( SELECT r.decision
+                   FROM public.disclosure_check_reviews r
+                  WHERE (r.disclosure_check_id = dc.id)
+                  ORDER BY r.id DESC
+                 LIMIT 1) AS decision,
+            fs.status AS finding_status,
+            COALESCE(dm.meeting_date, im.meeting_date, pm.meeting_date) AS meeting_date,
+            COALESCE(dc.meeting_id, bi.meeting_id, pm.id) AS meeting_id
+           FROM ((((((public.disclosure_checks dc
+             LEFT JOIN public.disclosure_findings f ON (((f.check_id = dc.check_id) AND (NOT (f.meeting_id IS DISTINCT FROM dc.meeting_id)) AND (NOT (f.ballot_item_id IS DISTINCT FROM dc.ballot_item_id)) AND (NOT (f.filing_id IS DISTINCT FROM dc.filing_id)))))
+             LEFT JOIN finding_status fs ON ((fs.finding_id = f.id)))
+             LEFT JOIN public.meetings dm ON ((dm.id = dc.meeting_id)))
+             LEFT JOIN public.ballot_items bi ON ((bi.id = dc.ballot_item_id)))
+             LEFT JOIN public.meetings im ON ((im.id = bi.meeting_id)))
+             LEFT JOIN public.meetings pm ON ((pm.proxy_filing_id = dc.filing_id)))
+          WHERE (dc.superseded_at IS NULL)
+        )
+ SELECT season,
+    check_id,
+    tier,
+    count(*) AS subjects,
+    count(DISTINCT company_id) AS companies,
+    count(*) FILTER (WHERE (outcome = 'meets'::text)) AS meets,
+    count(*) FILTER (WHERE (outcome = 'not_applicable'::text)) AS not_applicable,
+    count(*) FILTER (WHERE ((outcome = ANY (ARRAY['misses'::text, 'unclear'::text])) AND (decision IS NULL))) AS awaiting_review,
+    count(*) FILTER (WHERE ((outcome = ANY (ARRAY['misses'::text, 'unclear'::text])) AND (decision = 'dismissed'::text))) AS dismissed,
+    count(*) FILTER (WHERE ((outcome = 'misses'::text) AND (decision = 'confirmed'::text) AND (finding_status IS DISTINCT FROM 'disputed'::text))) AS verified,
+    count(*) FILTER (WHERE ((outcome = 'misses'::text) AND (decision = 'confirmed'::text) AND (finding_status = 'disputed'::text))) AS disputed,
+    ( SELECT count(*) AS count
+           FROM (public.disclosure_findings f2
+             JOIN finding_status s2 ON ((s2.finding_id = f2.id)))
+          WHERE ((f2.season = l.season) AND (f2.check_id = l.check_id) AND (s2.status = 'resolved'::text))) AS resolved,
+    ( SELECT count(*) AS count
+           FROM (public.disclosure_findings f2
+             JOIN finding_status s2 ON ((s2.finding_id = f2.id)))
+          WHERE ((f2.season = l.season) AND (f2.check_id = l.check_id) AND (s2.status = 'withdrawn'::text))) AS withdrawn,
+    count(DISTINCT meeting_id) FILTER (WHERE (meeting_date >= CURRENT_DATE)) AS upcoming_meetings
+   FROM live l
+  GROUP BY season, check_id, tier;
+
+
+--
+-- Name: published_disclosure_finding_events; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_finding_events WITH (security_barrier='true') AS
+ SELECT finding_id,
+    status,
+    at,
+    reason
+   FROM public.disclosure_finding_events e;
+
+
+--
+-- Name: published_disclosure_findings; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_findings WITH (security_barrier='true') AS
+ WITH latest AS (
+         SELECT DISTINCT ON (disclosure_finding_events.finding_id) disclosure_finding_events.finding_id,
+            disclosure_finding_events.status,
+            disclosure_finding_events.at,
+            disclosure_finding_events.reason,
+            disclosure_finding_events.disclosure_check_id
+           FROM public.disclosure_finding_events
+          ORDER BY disclosure_finding_events.finding_id, disclosure_finding_events.id DESC
+        ), confirmed AS (
+         SELECT DISTINCT ON (disclosure_finding_events.finding_id) disclosure_finding_events.finding_id,
+            disclosure_finding_events.disclosure_check_id
+           FROM public.disclosure_finding_events
+          WHERE (disclosure_finding_events.status = 'verified'::text)
+          ORDER BY disclosure_finding_events.finding_id, disclosure_finding_events.id DESC
+        )
+ SELECT f.id AS finding_id,
+    f.season,
+    c.ticker,
+    c.name AS company_name,
+    f.check_id,
+    f.tier,
+        CASE
+            WHEN (f.ballot_item_id IS NOT NULL) THEN ('item '::text || bi.number)
+            WHEN (f.meeting_id IS NOT NULL) THEN ('meeting '::text || (m.meeting_date)::text)
+            ELSE fl.accession
+        END AS subject_label,
+    COALESCE(m.meeting_date, im.meeting_date, pm.meeting_date) AS meeting_date,
+    COALESCE(fl.accession, mp.accession, ip.accession) AS accession,
+    l.status,
+    l.at AS status_at,
+    l.reason AS status_reason,
+    f.first_verified_at,
+    ce.evidence,
+    ce.source_url,
+        CASE
+            WHEN (l.status = 'resolved'::text) THEN le.evidence
+            ELSE NULL::text
+        END AS resolution_evidence
+   FROM ((((((((((((public.disclosure_findings f
+     JOIN public.companies c ON ((c.id = f.company_id)))
+     JOIN latest l ON ((l.finding_id = f.id)))
+     LEFT JOIN confirmed cf ON ((cf.finding_id = f.id)))
+     LEFT JOIN public.disclosure_checks ce ON ((ce.id = cf.disclosure_check_id)))
+     LEFT JOIN public.disclosure_checks le ON ((le.id = l.disclosure_check_id)))
+     LEFT JOIN public.ballot_items bi ON ((bi.id = f.ballot_item_id)))
+     LEFT JOIN public.meetings im ON ((im.id = bi.meeting_id)))
+     LEFT JOIN public.filings ip ON ((ip.id = im.proxy_filing_id)))
+     LEFT JOIN public.meetings m ON ((m.id = f.meeting_id)))
+     LEFT JOIN public.filings mp ON ((mp.id = m.proxy_filing_id)))
+     LEFT JOIN public.filings fl ON ((fl.id = f.filing_id)))
+     LEFT JOIN public.meetings pm ON ((pm.proxy_filing_id = f.filing_id)));
+
+
+--
 -- Name: published_item_texts; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -893,6 +1181,14 @@ ALTER TABLE ONLY public.data_quality_notes
 
 
 --
+-- Name: disclosure_check_definitions disclosure_check_definitions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_check_definitions
+    ADD CONSTRAINT disclosure_check_definitions_pkey PRIMARY KEY (check_id);
+
+
+--
 -- Name: disclosure_check_reviews disclosure_check_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -906,6 +1202,46 @@ ALTER TABLE ONLY public.disclosure_check_reviews
 
 ALTER TABLE ONLY public.disclosure_checks
     ADD CONSTRAINT disclosure_checks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: disclosure_disputes disclosure_disputes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_disputes
+    ADD CONSTRAINT disclosure_disputes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: disclosure_finding_events disclosure_finding_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_finding_events
+    ADD CONSTRAINT disclosure_finding_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: disclosure_findings disclosure_findings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_findings
+    ADD CONSTRAINT disclosure_findings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: disclosure_findings disclosure_findings_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_findings
+    ADD CONSTRAINT disclosure_findings_subject_key UNIQUE NULLS NOT DISTINCT (check_id, meeting_id, ballot_item_id, filing_id);
+
+
+--
+-- Name: disclosure_reports disclosure_reports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_reports
+    ADD CONSTRAINT disclosure_reports_pkey PRIMARY KEY (id);
 
 
 --
@@ -1093,6 +1429,27 @@ CREATE UNIQUE INDEX disclosure_checks_live_key ON public.disclosure_checks USING
 
 
 --
+-- Name: disclosure_disputes_finding_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX disclosure_disputes_finding_idx ON public.disclosure_disputes USING btree (finding_id);
+
+
+--
+-- Name: disclosure_finding_events_finding_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX disclosure_finding_events_finding_idx ON public.disclosure_finding_events USING btree (finding_id, id);
+
+
+--
+-- Name: disclosure_findings_company_season_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX disclosure_findings_company_season_idx ON public.disclosure_findings USING btree (company_id, season);
+
+
+--
 -- Name: extraction_runs_filing_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1258,6 +1615,70 @@ ALTER TABLE ONLY public.disclosure_checks
 
 ALTER TABLE ONLY public.disclosure_checks
     ADD CONSTRAINT disclosure_checks_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_disputes disclosure_disputes_finding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_disputes
+    ADD CONSTRAINT disclosure_disputes_finding_id_fkey FOREIGN KEY (finding_id) REFERENCES public.disclosure_findings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_finding_events disclosure_finding_events_disclosure_check_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_finding_events
+    ADD CONSTRAINT disclosure_finding_events_disclosure_check_id_fkey FOREIGN KEY (disclosure_check_id) REFERENCES public.disclosure_checks(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_finding_events disclosure_finding_events_finding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_finding_events
+    ADD CONSTRAINT disclosure_finding_events_finding_id_fkey FOREIGN KEY (finding_id) REFERENCES public.disclosure_findings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_findings disclosure_findings_ballot_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_findings
+    ADD CONSTRAINT disclosure_findings_ballot_item_id_fkey FOREIGN KEY (ballot_item_id) REFERENCES public.ballot_items(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_findings disclosure_findings_company_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_findings
+    ADD CONSTRAINT disclosure_findings_company_id_fkey FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_findings disclosure_findings_filing_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_findings
+    ADD CONSTRAINT disclosure_findings_filing_id_fkey FOREIGN KEY (filing_id) REFERENCES public.filings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_findings disclosure_findings_meeting_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_findings
+    ADD CONSTRAINT disclosure_findings_meeting_id_fkey FOREIGN KEY (meeting_id) REFERENCES public.meetings(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: disclosure_reports disclosure_reports_finding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.disclosure_reports
+    ADD CONSTRAINT disclosure_reports_finding_id_fkey FOREIGN KEY (finding_id) REFERENCES public.disclosure_findings(id) ON DELETE RESTRICT;
 
 
 --
@@ -1444,4 +1865,6 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261125000002'),
     ('20261128000001'),
     ('20261129000001'),
-    ('20261130000001');
+    ('20261130000001'),
+    ('20261130000002'),
+    ('20261130000003');

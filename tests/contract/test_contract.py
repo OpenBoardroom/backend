@@ -21,6 +21,11 @@ def test_contract_lists_the_adr_views() -> None:
     assert sorted(_contract()) == [
         "public_corrections",
         "published_ballot_items",
+        # Part C of #35 (spec 2026-11-30-vote-disclosure-findings-design.md; ADR-0004).
+        "published_disclosure_checks",
+        "published_disclosure_counts",
+        "published_disclosure_finding_events",
+        "published_disclosure_findings",
         "published_item_texts",
         "published_meetings",
         "published_vote_results",
