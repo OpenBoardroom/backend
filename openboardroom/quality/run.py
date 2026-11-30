@@ -57,6 +57,17 @@ def run_checks(
         Counts of what was recorded.
     """
     ctx = CheckContext(today=today, text_dir=text_dir, raw_dir=raw_dir)
+    # The published methodology reads the definitions from here (part C).
+    for check in CHECKS:
+        conn.execute(
+            """
+            insert into disclosure_check_definitions (check_id, tier, phase, subject, basis)
+            values (%s, %s, %s, %s, %s)
+            on conflict (check_id) do update set tier = excluded.tier, phase = excluded.phase,
+                subject = excluded.subject, basis = excluded.basis
+            """,
+            (check.id, check.tier, check.phase, check.subject, check.basis),
+        )
     recorded: Counter[str] = Counter()
     outcomes: Counter[str] = Counter()
     held = scope.meetings(conn, season, today)

@@ -84,5 +84,52 @@
     "after",
     "reason",
     "corrected_at"
+  ],
+  "published_disclosure_findings": [
+    "finding_id",
+    "season",
+    "ticker",
+    "company_name",
+    "check_id",
+    "tier",
+    "subject_label",
+    "meeting_date",
+    "accession",
+    "status",
+    "status_at",
+    "status_reason",
+    "first_verified_at",
+    "evidence",
+    "source_url",
+    "resolution_evidence"
+  ],
+  "published_disclosure_finding_events": [
+    "finding_id",
+    "status",
+    "at",
+    "reason"
+  ],
+  "published_disclosure_counts": [
+    "season",
+    "check_id",
+    "tier",
+    "subjects",
+    "companies",
+    "meets",
+    "not_applicable",
+    "awaiting_review",
+    "dismissed",
+    "verified",
+    "disputed",
+    "resolved",
+    "withdrawn",
+    "upcoming_meetings"
+  ],
+  "published_disclosure_checks": [
+    "check_id",
+    "tier",
+    "phase",
+    "subject",
+    "basis"
   ]
 }

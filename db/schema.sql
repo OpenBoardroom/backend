@@ -791,6 +791,146 @@ CREATE VIEW public.published_ballot_items WITH (security_barrier='true') AS
 
 
 --
+-- Name: published_disclosure_checks; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_checks WITH (security_barrier='true') AS
+ SELECT check_id,
+    tier,
+    phase,
+    subject,
+    basis
+   FROM public.disclosure_check_definitions;
+
+
+--
+-- Name: published_disclosure_counts; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_counts WITH (security_barrier='true') AS
+ WITH finding_status AS (
+         SELECT DISTINCT ON (disclosure_finding_events.finding_id) disclosure_finding_events.finding_id,
+            disclosure_finding_events.status
+           FROM public.disclosure_finding_events
+          ORDER BY disclosure_finding_events.finding_id, disclosure_finding_events.id DESC
+        ), live AS (
+         SELECT dc.season,
+            dc.check_id,
+            dc.tier,
+            dc.company_id,
+            dc.outcome,
+            ( SELECT r.decision
+                   FROM public.disclosure_check_reviews r
+                  WHERE (r.disclosure_check_id = dc.id)
+                  ORDER BY r.id DESC
+                 LIMIT 1) AS decision,
+            fs.status AS finding_status,
+            COALESCE(dm.meeting_date, im.meeting_date, pm.meeting_date) AS meeting_date,
+            COALESCE(dc.meeting_id, bi.meeting_id, pm.id) AS meeting_id
+           FROM ((((((public.disclosure_checks dc
+             LEFT JOIN public.disclosure_findings f ON (((f.check_id = dc.check_id) AND (NOT (f.meeting_id IS DISTINCT FROM dc.meeting_id)) AND (NOT (f.ballot_item_id IS DISTINCT FROM dc.ballot_item_id)) AND (NOT (f.filing_id IS DISTINCT FROM dc.filing_id)))))
+             LEFT JOIN finding_status fs ON ((fs.finding_id = f.id)))
+             LEFT JOIN public.meetings dm ON ((dm.id = dc.meeting_id)))
+             LEFT JOIN public.ballot_items bi ON ((bi.id = dc.ballot_item_id)))
+             LEFT JOIN public.meetings im ON ((im.id = bi.meeting_id)))
+             LEFT JOIN public.meetings pm ON ((pm.proxy_filing_id = dc.filing_id)))
+          WHERE (dc.superseded_at IS NULL)
+        )
+ SELECT season,
+    check_id,
+    tier,
+    count(*) AS subjects,
+    count(DISTINCT company_id) AS companies,
+    count(*) FILTER (WHERE (outcome = 'meets'::text)) AS meets,
+    count(*) FILTER (WHERE (outcome = 'not_applicable'::text)) AS not_applicable,
+    count(*) FILTER (WHERE ((outcome = ANY (ARRAY['misses'::text, 'unclear'::text])) AND (decision IS NULL))) AS awaiting_review,
+    count(*) FILTER (WHERE ((outcome = ANY (ARRAY['misses'::text, 'unclear'::text])) AND (decision = 'dismissed'::text))) AS dismissed,
+    count(*) FILTER (WHERE ((outcome = 'misses'::text) AND (decision = 'confirmed'::text) AND (finding_status IS DISTINCT FROM 'disputed'::text))) AS verified,
+    count(*) FILTER (WHERE ((outcome = 'misses'::text) AND (decision = 'confirmed'::text) AND (finding_status = 'disputed'::text))) AS disputed,
+    ( SELECT count(*) AS count
+           FROM (public.disclosure_findings f2
+             JOIN finding_status s2 ON ((s2.finding_id = f2.id)))
+          WHERE ((f2.season = l.season) AND (f2.check_id = l.check_id) AND (s2.status = 'resolved'::text))) AS resolved,
+    ( SELECT count(*) AS count
+           FROM (public.disclosure_findings f2
+             JOIN finding_status s2 ON ((s2.finding_id = f2.id)))
+          WHERE ((f2.season = l.season) AND (f2.check_id = l.check_id) AND (s2.status = 'withdrawn'::text))) AS withdrawn,
+    count(DISTINCT meeting_id) FILTER (WHERE (meeting_date >= CURRENT_DATE)) AS upcoming_meetings
+   FROM live l
+  GROUP BY season, check_id, tier;
+
+
+--
+-- Name: published_disclosure_finding_events; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_finding_events WITH (security_barrier='true') AS
+ SELECT finding_id,
+    status,
+    at,
+    reason
+   FROM public.disclosure_finding_events e;
+
+
+--
+-- Name: published_disclosure_findings; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_disclosure_findings WITH (security_barrier='true') AS
+ WITH latest AS (
+         SELECT DISTINCT ON (disclosure_finding_events.finding_id) disclosure_finding_events.finding_id,
+            disclosure_finding_events.status,
+            disclosure_finding_events.at,
+            disclosure_finding_events.reason,
+            disclosure_finding_events.disclosure_check_id
+           FROM public.disclosure_finding_events
+          ORDER BY disclosure_finding_events.finding_id, disclosure_finding_events.id DESC
+        ), confirmed AS (
+         SELECT DISTINCT ON (disclosure_finding_events.finding_id) disclosure_finding_events.finding_id,
+            disclosure_finding_events.disclosure_check_id
+           FROM public.disclosure_finding_events
+          WHERE (disclosure_finding_events.status = 'verified'::text)
+          ORDER BY disclosure_finding_events.finding_id, disclosure_finding_events.id DESC
+        )
+ SELECT f.id AS finding_id,
+    f.season,
+    c.ticker,
+    c.name AS company_name,
+    f.check_id,
+    f.tier,
+        CASE
+            WHEN (f.ballot_item_id IS NOT NULL) THEN ('item '::text || bi.number)
+            WHEN (f.meeting_id IS NOT NULL) THEN ('meeting '::text || (m.meeting_date)::text)
+            ELSE fl.accession
+        END AS subject_label,
+    COALESCE(m.meeting_date, im.meeting_date, pm.meeting_date) AS meeting_date,
+    COALESCE(fl.accession, mp.accession, ip.accession) AS accession,
+    l.status,
+    l.at AS status_at,
+    l.reason AS status_reason,
+    f.first_verified_at,
+    ce.evidence,
+    ce.source_url,
+        CASE
+            WHEN (l.status = 'resolved'::text) THEN le.evidence
+            ELSE NULL::text
+        END AS resolution_evidence
+   FROM ((((((((((((public.disclosure_findings f
+     JOIN public.companies c ON ((c.id = f.company_id)))
+     JOIN latest l ON ((l.finding_id = f.id)))
+     LEFT JOIN confirmed cf ON ((cf.finding_id = f.id)))
+     LEFT JOIN public.disclosure_checks ce ON ((ce.id = cf.disclosure_check_id)))
+     LEFT JOIN public.disclosure_checks le ON ((le.id = l.disclosure_check_id)))
+     LEFT JOIN public.ballot_items bi ON ((bi.id = f.ballot_item_id)))
+     LEFT JOIN public.meetings im ON ((im.id = bi.meeting_id)))
+     LEFT JOIN public.filings ip ON ((ip.id = im.proxy_filing_id)))
+     LEFT JOIN public.meetings m ON ((m.id = f.meeting_id)))
+     LEFT JOIN public.filings mp ON ((mp.id = m.proxy_filing_id)))
+     LEFT JOIN public.filings fl ON ((fl.id = f.filing_id)))
+     LEFT JOIN public.meetings pm ON ((pm.proxy_filing_id = f.filing_id)));
+
+
+--
 -- Name: published_item_texts; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -1726,4 +1866,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261128000001'),
     ('20261129000001'),
     ('20261130000001'),
-    ('20261130000002');
+    ('20261130000002'),
+    ('20261130000003');
