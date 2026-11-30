@@ -463,6 +463,16 @@ ALTER TABLE public.disclosure_reports ALTER COLUMN id ADD GENERATED ALWAYS AS ID
 
 
 --
+-- Name: discovery_coverage; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.discovery_coverage (
+    company_id bigint NOT NULL,
+    polled_through date NOT NULL
+);
+
+
+--
 -- Name: extraction_runs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -483,7 +493,7 @@ CREATE TABLE public.extraction_runs (
     batch_id text,
     detail text,
     CONSTRAINT extraction_runs_input_tokens_check CHECK ((input_tokens >= 0)),
-    CONSTRAINT extraction_runs_kind_check CHECK ((kind = ANY (ARRAY['regex'::text, 'llm'::text, 'reconcile'::text, 'texts'::text, 'supplement'::text]))),
+    CONSTRAINT extraction_runs_kind_check CHECK ((kind = ANY (ARRAY['regex'::text, 'llm'::text, 'reconcile'::text, 'texts'::text, 'supplement'::text, 'procedures'::text]))),
     CONSTRAINT extraction_runs_output_tokens_check CHECK ((output_tokens >= 0)),
     CONSTRAINT extraction_runs_status_check CHECK ((status = ANY (ARRAY['submitted'::text, 'succeeded'::text, 'refused'::text, 'failed'::text])))
 );
@@ -523,7 +533,7 @@ CREATE TABLE public.filings (
     edgar_items text,
     CONSTRAINT filings_accession_check CHECK ((accession ~ '^[0-9]{10}-[0-9]{2}-[0-9]{6}$'::text)),
     CONSTRAINT filings_cik_check CHECK ((cik ~ '^[0-9]{10}$'::text)),
-    CONSTRAINT filings_form_check CHECK ((form = ANY (ARRAY['DEF 14A'::text, 'DEFA14A'::text, '8-K'::text, '8-K/A'::text]))),
+    CONSTRAINT filings_form_check CHECK ((form = ANY (ARRAY['DEF 14A'::text, 'DEFA14A'::text, '8-K'::text, '8-K/A'::text, '10-Q'::text, '10-K'::text]))),
     CONSTRAINT filings_raw_sha256_check CHECK ((raw_sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT filings_stage_check CHECK ((stage = ANY (ARRAY['discovered'::text, 'fetched'::text, 'extracted'::text, 'checked'::text, 'in_review'::text, 'published'::text, 'reconciled'::text, 'out_of_scope'::text]))),
     CONSTRAINT filings_text_sha256_check CHECK ((text_sha256 ~ '^[0-9a-f]{64}$'::text))
@@ -623,6 +633,39 @@ ALTER TABLE public.item_texts ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
 
 
 --
+-- Name: item_vote_procedures; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.item_vote_procedures (
+    id bigint NOT NULL,
+    ballot_item_id bigint NOT NULL,
+    extraction_run_id bigint,
+    abstentions_effect text,
+    abstentions_quote text,
+    broker_non_votes_effect text,
+    broker_non_votes_quote text,
+    withheld_effect text,
+    withheld_quote text,
+    CONSTRAINT item_vote_procedures_effects_check CHECK (((COALESCE(abstentions_effect, 'not_stated'::text) = ANY (ARRAY['counted_against'::text, 'no_effect'::text, 'not_counted'::text, 'counted_for_quorum_only'::text, 'not_applicable'::text, 'not_stated'::text])) AND (COALESCE(broker_non_votes_effect, 'not_stated'::text) = ANY (ARRAY['counted_against'::text, 'no_effect'::text, 'not_counted'::text, 'counted_for_quorum_only'::text, 'not_applicable'::text, 'not_stated'::text])) AND (COALESCE(withheld_effect, 'not_stated'::text) = ANY (ARRAY['counted_against'::text, 'no_effect'::text, 'not_counted'::text, 'counted_for_quorum_only'::text, 'not_applicable'::text, 'not_stated'::text])))),
+    CONSTRAINT item_vote_procedures_quotes_check CHECK ((((COALESCE(abstentions_effect, 'not_stated'::text) = 'not_stated'::text) OR (COALESCE(abstentions_quote, ''::text) <> ''::text)) AND ((COALESCE(broker_non_votes_effect, 'not_stated'::text) = 'not_stated'::text) OR (COALESCE(broker_non_votes_quote, ''::text) <> ''::text)) AND ((COALESCE(withheld_effect, 'not_stated'::text) = 'not_stated'::text) OR (COALESCE(withheld_quote, ''::text) <> ''::text))))
+);
+
+
+--
+-- Name: item_vote_procedures_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.item_vote_procedures ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.item_vote_procedures_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: meetings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -637,8 +680,11 @@ CREATE TABLE public.meetings (
     record_date date,
     shares_outstanding bigint,
     date_quote text,
+    proposal_deadline date,
+    proposal_deadline_quote text,
     CONSTRAINT meetings_format_check CHECK ((format = ANY (ARRAY['virtual'::text, 'in_person'::text, 'hybrid'::text]))),
     CONSTRAINT meetings_kind_check CHECK ((kind = ANY (ARRAY['annual'::text, 'special'::text]))),
+    CONSTRAINT meetings_proposal_deadline_check CHECK (((proposal_deadline IS NULL) = (proposal_deadline_quote IS NULL))),
     CONSTRAINT meetings_shares_outstanding_check CHECK ((shares_outstanding >= 0))
 );
 
@@ -1245,6 +1291,14 @@ ALTER TABLE ONLY public.disclosure_reports
 
 
 --
+-- Name: discovery_coverage discovery_coverage_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.discovery_coverage
+    ADD CONSTRAINT discovery_coverage_pkey PRIMARY KEY (company_id);
+
+
+--
 -- Name: extraction_runs extraction_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1298,6 +1352,22 @@ ALTER TABLE ONLY public.item_texts
 
 ALTER TABLE ONLY public.item_texts
     ADD CONSTRAINT item_texts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: item_vote_procedures item_vote_procedures_ballot_item_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.item_vote_procedures
+    ADD CONSTRAINT item_vote_procedures_ballot_item_id_key UNIQUE (ballot_item_id);
+
+
+--
+-- Name: item_vote_procedures item_vote_procedures_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.item_vote_procedures
+    ADD CONSTRAINT item_vote_procedures_pkey PRIMARY KEY (id);
 
 
 --
@@ -1682,6 +1752,14 @@ ALTER TABLE ONLY public.disclosure_reports
 
 
 --
+-- Name: discovery_coverage discovery_coverage_company_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.discovery_coverage
+    ADD CONSTRAINT discovery_coverage_company_id_fkey FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: extraction_runs extraction_runs_filing_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1727,6 +1805,22 @@ ALTER TABLE ONLY public.item_texts
 
 ALTER TABLE ONLY public.item_texts
     ADD CONSTRAINT item_texts_extraction_run_id_fkey FOREIGN KEY (extraction_run_id) REFERENCES public.extraction_runs(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: item_vote_procedures item_vote_procedures_ballot_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.item_vote_procedures
+    ADD CONSTRAINT item_vote_procedures_ballot_item_id_fkey FOREIGN KEY (ballot_item_id) REFERENCES public.ballot_items(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: item_vote_procedures item_vote_procedures_extraction_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.item_vote_procedures
+    ADD CONSTRAINT item_vote_procedures_extraction_run_id_fkey FOREIGN KEY (extraction_run_id) REFERENCES public.extraction_runs(id) ON DELETE RESTRICT;
 
 
 --
@@ -1867,4 +1961,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261129000001'),
     ('20261130000001'),
     ('20261130000002'),
-    ('20261130000003');
+    ('20261130000003'),
+    ('20261130000004');
