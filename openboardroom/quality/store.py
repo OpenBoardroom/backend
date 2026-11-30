@@ -6,6 +6,7 @@ is marked superseded, keeping its reviews. A row's review state is derived:
 review's decision, or ``pending``.
 """
 
+from dataclasses import dataclass
 from typing import Literal
 
 import psycopg
@@ -70,3 +71,166 @@ def record(
         ),  # fmt: skip
     )
     return "new" if live is None else "changed"
+
+
+class QualityError(ValueError):
+    """Raised when a review decision can't be recorded."""
+
+
+Decision = Literal["confirmed", "dismissed"]
+
+
+@dataclass(frozen=True)
+class PendingCheck:
+    """A result waiting for a person: a miss or an unclear result with no review yet."""
+
+    id: int
+    check_id: str
+    tier: str
+    ticker: str
+    subject_label: str
+    outcome: str
+    evidence: str
+    source_url: str | None
+    meeting_id: int | None
+
+
+# The meeting a result belongs to, whatever its subject (an item's meeting, or a
+# proxy's or results filing's meeting).
+_MEETING = """
+    coalesce(dc.meeting_id, bi.meeting_id, pm.id, (
+        select m.id from meetings m
+        where m.company_id = dc.company_id and f.filed_at::date
+              between m.meeting_date and m.meeting_date + 30
+        order by m.meeting_date desc limit 1))
+"""
+_JOINS = """
+    from disclosure_checks dc
+    join companies c on c.id = dc.company_id
+    left join ballot_items bi on bi.id = dc.ballot_item_id
+    left join meetings dm on dm.id = dc.meeting_id
+    left join filings f on f.id = dc.filing_id
+    left join meetings pm on pm.proxy_filing_id = dc.filing_id
+"""
+_LATEST = """
+    (select r.decision from disclosure_check_reviews r
+     where r.disclosure_check_id = dc.id order by r.id desc limit 1)
+"""
+
+
+def review_state(conn: psycopg.Connection, check_row_id: int) -> str:
+    """A result row's review state.
+
+    Args:
+        conn: Database connection.
+        check_row_id: The result row.
+
+    Returns:
+        ``not_needed``, ``pending``, ``confirmed``, or ``dismissed``.
+    """
+    row = conn.execute(
+        f"select dc.outcome, {_LATEST} from disclosure_checks dc where dc.id = %s",  # noqa: S608
+        (check_row_id,),
+    ).fetchone()
+    if row is None:
+        raise QualityError(f"no check result {check_row_id}")
+    outcome, latest = row
+    if outcome in ("meets", "not_applicable"):
+        return "not_needed"
+    return latest or "pending"
+
+
+def pending(conn: psycopg.Connection, season: int | None = None) -> list[PendingCheck]:
+    """Live misses and unclear results with no review, oldest first.
+
+    Args:
+        conn: Database connection.
+        season: Only this season, when given.
+
+    Returns:
+        What a reviewer needs for each.
+    """
+    rows = conn.execute(
+        f"""
+        select dc.id, dc.check_id, dc.tier, c.ticker,
+               case when dc.ballot_item_id is not null then 'item ' || bi.number
+                    when dc.meeting_id is not null then 'meeting ' || dm.meeting_date
+                    else f.accession end,
+               dc.outcome, dc.evidence, dc.source_url, {_MEETING}
+        {_JOINS}
+        where dc.superseded_at is null and dc.outcome in ('misses', 'unclear')
+          and {_LATEST} is null and (%(season)s::int is null or dc.season = %(season)s)
+        order by dc.measured_at, dc.id
+        """,  # noqa: S608 - fixed fragments
+        {"season": season},
+    ).fetchall()
+    return [PendingCheck(*row) for row in rows]
+
+
+def decide(
+    conn: psycopg.Connection, check_row_id: int, decision: Decision, reviewer: str, reason: str
+) -> int:
+    """Record a person's decision on a miss or an unclear result.
+
+    Args:
+        conn: Connection with write access.
+        check_row_id: The live result row.
+        decision: ``confirmed`` (the finding stands) or ``dismissed`` (the check was wrong).
+        reviewer: Who decided.
+        reason: Why; required.
+
+    Returns:
+        The review's id.
+
+    Raises:
+        QualityError: For a blank reason, a superseded row, or a pass.
+    """
+    if not reason.strip():
+        raise QualityError("a reason is required")
+    row = conn.execute(
+        "select outcome, superseded_at is not null from disclosure_checks where id = %s",
+        (check_row_id,),
+    ).fetchone()
+    if row is None:
+        raise QualityError(f"no check result {check_row_id}")
+    if row[1]:
+        raise QualityError(f"check result {check_row_id} is superseded; review the live one")
+    if row[0] in ("meets", "not_applicable"):
+        raise QualityError(f"check result {check_row_id} is {row[0]} and needs no review")
+    review = conn.execute(
+        "insert into disclosure_check_reviews (disclosure_check_id, decision, reviewer, reason) "
+        "values (%s, %s, %s, %s) returning id",
+        (check_row_id, decision, reviewer, reason.strip()),
+    ).fetchone()
+    assert review is not None
+    return review[0]
+
+
+def decide_meeting(
+    conn: psycopg.Connection,
+    meeting_id: int,
+    check_id: str,
+    decision: Decision,
+    reviewer: str,
+    reason: str,
+) -> int:
+    """Decide every pending result of one check at one meeting, with one reason.
+
+    One extraction gap shouldn't mean a dozen identical reviews; each row still
+    gets its own review record.
+
+    Args:
+        conn: Connection with write access.
+        meeting_id: The meeting.
+        check_id: The check.
+        decision: As for ``decide``.
+        reviewer: Who decided.
+        reason: Why; required.
+
+    Returns:
+        How many results were decided.
+    """
+    ids = [p.id for p in pending(conn) if p.meeting_id == meeting_id and p.check_id == check_id]
+    for check_row_id in ids:
+        decide(conn, check_row_id, decision, reviewer, reason)
+    return len(ids)
