@@ -147,16 +147,90 @@ def test_vote_required_stated(conn: psycopg.Connection, tmp_path: Path) -> None:
     assert _eval(conn, "vote_required_stated", withdrawn, ctx)[0] == "not_applicable"
 
 
-def test_vote_counting_stated(conn: psycopg.Connection, tmp_path: Path) -> None:
+def _procedures(
+    conn: psycopg.Connection, item: scope.Item, abstentions: str | None, broker: str | None,
+    withheld: str | None = None,
+) -> None:  # fmt: skip
+    def quote(effect: str | None) -> str | None:
+        return None if effect in (None, "not_stated") else "As the proxy states."
+
+    conn.execute(
+        "insert into item_vote_procedures (ballot_item_id, abstentions_effect, abstentions_quote, "
+        "broker_non_votes_effect, broker_non_votes_quote, withheld_effect, withheld_quote) "
+        "values (%s, %s, %s, %s, %s, %s, %s)",
+        (item.ballot_item_id, abstentions, quote(abstentions), broker, quote(broker), withheld,
+         quote(withheld)),
+    )  # fmt: skip
+
+
+def test_counting_meets_when_every_applicable_part_is_stated(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [_, proposal] = _items(conn)
+    _procedures(conn, proposal, "counted_against", "no_effect")
+    assert _eval(conn, "vote_counting_stated", proposal, ctx) == (
+        "meets",
+        "Treatment of abstentions and broker non-votes stated for item 2",
+    )
+
+
+def test_counting_misses_names_what_is_missing(conn: psycopg.Connection, tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [_, proposal] = _items(conn)
+    _procedures(conn, proposal, "counted_against", "not_stated")
+    say_on_pay = replace(proposal, number="3", title="Advisory Vote on Executive Compensation")
+    assert _eval(conn, "vote_counting_stated", say_on_pay, ctx) == (
+        "misses",
+        "No treatment of broker non-votes stated for item 3 "
+        "(Advisory Vote on Executive Compensation)",
+    )
+
+
+def test_plurality_election_parts(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Review Focus 2: no abstain option; withheld votes and broker non-votes apply.
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [election, _] = _items(conn)
+    election = replace(election, vote_base="plurality", category="director_election")
+    _procedures(conn, election, None, "no_effect", "no_effect")
+    assert _eval(conn, "vote_counting_stated", election, ctx) == (
+        "meets",
+        "Treatment of broker non-votes and withheld votes stated for item 1",
+    )
+    conn.execute("update item_vote_procedures set withheld_effect = 'not_stated', "
+                 "withheld_quote = null")  # fmt: skip
+    assert _eval(conn, "vote_counting_stated", election, ctx) == (
+        "misses",
+        "No treatment of withheld votes stated for item 1 (Election of Directors)",
+    )
+    majority = replace(election, vote_base="votes_cast")
+    assert _eval(conn, "vote_counting_stated", majority, ctx) == (
+        "misses",
+        "No treatment of abstentions stated for item 1 (Election of Directors)",
+    )
+
+
+def test_routine_broker_not_applicable(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Review Focus 3: brokers may vote on the auditor, quoted.
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [_, item] = _items(conn)
+    auditor = replace(item, category="auditor_ratification")
+    _procedures(conn, auditor, "counted_against", "not_applicable")
+    assert _eval(conn, "vote_counting_stated", auditor, ctx)[0] == "meets"
+
+
+def test_no_read_is_unclear(conn: psycopg.Connection, tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     _seed(conn)
     [item, _] = _items(conn)
-    missing = replace(item, vote_base="votes_cast", abstentions_count_against=None)
-    assert _eval(conn, "vote_counting_stated", missing, ctx)[0] == "misses"
-    assert _eval(conn, "vote_counting_stated", replace(missing, vote_base="plurality"),
-                 ctx)[0] == "meets"  # fmt: skip
-    assert _eval(conn, "vote_counting_stated", replace(missing, abstentions_count_against=False),
-                 ctx)[0] == "meets"  # fmt: skip
+    assert _eval(conn, "vote_counting_stated", item, ctx) == (
+        "unclear",
+        "No voting-procedures read for item 1",
+    )
 
 
 def test_vote_standard_plain(conn: psycopg.Connection, tmp_path: Path) -> None:

@@ -242,20 +242,57 @@ def _vote_required(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> C
     return CheckResult("misses", evidence, item.source_url)
 
 
-COUNTING_MISSING = (
-    "No treatment of abstentions or broker non-votes stated for item {number} ({title})"
-)
+COUNTING_MISSING = "No treatment of {parts} stated for item {number} ({title})"
+COUNTING_MEETS = "Treatment of {parts} stated for item {number}"
+COUNTING_UNREAD = "No voting-procedures read for item {number}"
+_PART_NAMES = {
+    "abstentions": "abstentions",
+    "broker_non_votes": "broker non-votes",
+    "withheld": "withheld votes",
+}
+
+
+def _joined(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _counting_parts(item: Item) -> tuple[str, ...]:
+    """The parts of Item 21(b) that apply, decided from stored data (BR-45 spec).
+
+    A plurality director election offers "withhold" instead of "abstain";
+    every item can have broker non-votes (on a routine matter, the proxy's
+    statement that brokers may vote is the treatment).
+    """
+    if item.vote_base == "plurality" and item.category == "director_election":
+        return ("broker_non_votes", "withheld")
+    return ("abstentions", "broker_non_votes")
 
 
 def _vote_counting(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> CheckResult:
     if not _active(item):
         return CheckResult("not_applicable", f"Item {item.number} was withdrawn", item.source_url)
-    if item.vote_base == "plurality" or item.abstentions_count_against is not None:
-        return CheckResult(
-            "meets", f"Treatment of abstentions stated for item {item.number}", item.source_url
-        )
-    evidence = COUNTING_MISSING.format(number=item.number, title=item.title or "untitled")
-    return CheckResult("misses", evidence, item.source_url)
+    row = conn.execute(
+        "select abstentions_effect, broker_non_votes_effect, withheld_effect "
+        "from item_vote_procedures where ballot_item_id = %s",
+        (item.ballot_item_id,),
+    ).fetchone()
+    if row is None:
+        return CheckResult("unclear", COUNTING_UNREAD.format(number=item.number), item.source_url)
+    effects: dict[str, str | None] = dict(
+        zip(("abstentions", "broker_non_votes", "withheld"), row, strict=True)
+    )
+    parts = _counting_parts(item)
+    missing = [p for p in parts if effects[p] in (None, "not_stated")]
+    if missing:
+        evidence = COUNTING_MISSING.format(
+            parts=_joined([_PART_NAMES[p] for p in missing]), number=item.number,
+            title=item.title or "untitled",
+        )  # fmt: skip
+        return CheckResult("misses", evidence, item.source_url)
+    evidence = COUNTING_MEETS.format(
+        parts=_joined([_PART_NAMES[p] for p in parts]), number=item.number
+    )
+    return CheckResult("meets", evidence, item.source_url)
 
 
 # --- Tier 2: filing practices -------------------------------------------------------
@@ -390,9 +427,10 @@ CHECKS: tuple[Check, ...] = (
                            "Auditor ratification is outside Item 21(a)",
                            "Item {number} was withdrawn"), phase="proxy"),
     Check("vote_counting_stated", "required", "item",
-          "Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes",
-          _vote_counting, (COUNTING_MISSING, "Treatment of abstentions stated for item {number}"),
-          phase="proxy"),
+          "Schedule 14A Item 21(b): how votes are counted, including abstentions, broker "
+          "non-votes and, for elections, withheld votes",
+          _vote_counting, (COUNTING_MISSING, COUNTING_MEETS, COUNTING_UNREAD,
+                           "Item {number} was withdrawn"), phase="proxy"),
     Check("results_machine_readable", "practice", "filing", "Vote counts are readable text",
           _machine_readable, ("Vote counts read from the text of {accession}",
                               "Counts not yet verified in the text of {accession}")),

@@ -86,6 +86,12 @@ def test_decide_meeting_only_touches_pending_misses(
         "update ballot_items set vote_standard_text = 'A majority of votes cast.' "
         "where number = '1'"
     )
+    # Counting misses need a procedures read that leaves broker non-votes unstated (BR-45).
+    conn.execute(
+        "insert into item_vote_procedures (ballot_item_id, abstentions_effect, abstentions_quote, "
+        "broker_non_votes_effect) select id, 'no_effect', 'Abstentions have no effect.', "
+        "'not_stated' from ballot_items"
+    )
     run_checks(conn, 2026, TODAY, tmp_path / "text", tmp_path / "raw")
     already = _row(conn, "vote_counting_stated", "misses")
     decide(conn, already, "dismissed", "quinn", "stated in the voting section")
