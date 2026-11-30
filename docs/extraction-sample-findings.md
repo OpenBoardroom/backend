@@ -381,3 +381,43 @@ Two 2026 results filings had been missed because discovery trusted EDGAR's index
   - BNY 1–3 and Salesforce 1–6. Their results came as an 8-K/A and as an 8-K whose 5.07 isn't in EDGAR's item tag (OpenBoardroom/architecture#34).
   - Disney 3. The proxy states no threshold for say on pay ("Abstentions … will therefore have the effect of a negative vote" is all it says), so no outcome is computed. Left as is on purpose: a threshold of 50 would be our inference, not a fact from the filing.
 
+## Vote-disclosure checks, 2026 (BR-35 part A, 2026-11-30)
+
+**Steps:** applied migration `20261130000001_disclosure_checks`, then:
+1. `uv run obr discover --since 2026-01-01 --until 2026-11-30` (EDGAR only). It stores EDGAR's item tag on every filing; tags were filled in for stored filings, Salesforce's untagged results 8-K included.
+2. `uv run obr quality check --season 2026`. No API cost.
+3. `uv run obr quality report --season 2026`.
+
+**Scope:** 96 held meetings, 527 published items, 96 results filings and 96 proxies. That's 2,780 results: 2,399 meets, 86 misses and 295 not applicable. Not checked are CSCO, MSFT, PANW and TSLA, whose meetings haven't been held yet.
+
+**Tuning:** `proxy_searchable` flagged 30 proxies at the spec's starting threshold of 200 words per 10 KB. Every one is text, though; the lowest has 61 words per 10 KB, a 61,192-word proxy with heavy markup. The threshold is now 20, and all 96 meet it.
+
+**Awaiting review** (86; none confirmed yet):
+
+| Check | Companies (results) |
+|---|---|
+| `outcome_stated` | IBM 8, KO 7, CRM 6, DIS 6, LOW 6, MRK 5, XOM 5, BA 5, MCD 5, BRK-B 4, AXP 4, TXN 3, LIN 1 |
+| `vote_counting_stated` | IBM 7, LIN 5, LOW 1 (likely extraction gaps; check the proxies) |
+| `vote_standard_plain` | DIS 1, UNH 1, T 1 |
+| `frequency_decision_disclosed` | BRK-B 1, QCOM 1. Neither company's 8-K mentions frequency. A 10-Q or 10-K may carry the decision **(verify)**, and the evidence names the filings read and says those weren't searched |
+| `vote_required_stated` | DIS 1 (item 3, say on pay: the proxy states no threshold) |
+| `results_tagged` | CRM 1 (EDGAR item tag `5.02,9.01`) |
+| `results_standalone` | BNY 1 (results in an amendment to its 2025-12-11 8-K) |
+
+The reviews are Quinn's: `uv run obr quality review --season 2026`, one check at a time with `--check`.
+
+**Final-review fixes (same day).** Each was fixed test-first.
+- **The frequency check** now needs a decision, its subject (say on pay) and a frequency within one sentence, in either order. Its first version matched "directors, each of whom will hold office until the annual meeting", a pass that would never have been reviewed. Over all cached 8-Ks it now matches exactly Uber's, ServiceNow's and GM's decisions, and the director wording no longer matches.
+- **Results that leave scope** are superseded on the next run.
+- **An `unclear` result** can't be confirmed, and never counts as a miss.
+- **A whole-meeting decision** lists its results and keeps to one outcome.
+- **The timely evidence** links the filing it dates.
+- **An amendment note in capitals** no longer stops the run.
+
+The rerun leaves 86 results awaiting review.
+
+**Upcoming meetings (same day, Quinn).** Proxy checks now also run before the meeting (spec update 2026-11-30).
+- **2026:** 100 companies are checked, including Tesla (2026-12-03), Microsoft and Palo Alto Networks (2026-12-08) and Cisco (2026-12-15) on their proxies. That added 67 results, all of them meets or not applicable.
+- **2027:** `uv run obr quality check --season 2027` checks Micron (2027-01-14) and Intuit (2027-01-20): 38 results, 34 meets, 4 not applicable, no misses. The other 98 covered companies read "no proxy discovered yet".
+- **Awaiting review:** still 86, all from 2026.
+

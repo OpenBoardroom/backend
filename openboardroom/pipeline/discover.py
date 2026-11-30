@@ -18,7 +18,7 @@ from openboardroom.companies import (
 )
 from openboardroom.config import Settings
 from openboardroom.edgar import EdgarClient, EdgarError
-from openboardroom.pipeline.edgar_rows import Row, insert_filing, is_results_form
+from openboardroom.pipeline.edgar_rows import Row, fill_item_tags, insert_filing, is_results_form
 from openboardroom.pipeline.results_gaps import find_gaps, resolve_found
 from openboardroom.quality.notes import record_note
 
@@ -274,6 +274,7 @@ def discover(
         for cik_range in (c for c in company.ciks if _overlaps(c, start, end)):
             submissions = _submissions(client, cik_range.cik, start)
             read += [(cik_range, row) for row in submissions]
+            fill_item_tags(conn, submissions)
             for row in submissions:
                 if not _within(row.filed, start, end):
                     continue

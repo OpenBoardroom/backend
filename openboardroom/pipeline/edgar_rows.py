@@ -36,7 +36,9 @@ def is_results_form(form: str) -> bool:
 
 
 def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row) -> int | None:
-    """Store a filing at ``discovered``.
+    """Store a filing at ``discovered``, with EDGAR's item tag.
+
+    An already-stored filing gets its item tag filled in when it has none.
 
     Args:
         conn: Connection with write access.
@@ -50,10 +52,13 @@ def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row)
     inserted = conn.execute(
         """
         insert into filings
-            (accession, company_id, cik, form, filed_at, source_url, primary_document)
-        values (%s, %s, %s, %s, %s, %s, %s)
-        on conflict (accession) do nothing
-        returning id
+            (accession, company_id, cik, form, filed_at, source_url, primary_document,
+             edgar_items)
+        values (%s, %s, %s, %s, %s, %s, %s, %s)
+        -- A stored filing only gets its item tag filled in, if it has none (BR-35).
+        on conflict (accession) do update
+            set edgar_items = coalesce(filings.edgar_items, excluded.edgar_items)
+        returning id, xmax = 0
         """,
         (
             row.accession,
@@ -67,6 +72,35 @@ def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row)
             # still a valid link to its source.
             document_url(cik, row.accession, row.primary_document or ""),
             row.primary_document,
+            row.items or None,
         ),
     ).fetchone()
-    return inserted[0] if inserted else None
+    # xmax = 0 only for a row this statement inserted.
+    return inserted[0] if inserted and inserted[1] else None
+
+
+def fill_item_tags(conn: psycopg.Connection, rows: list[Row]) -> int:
+    """Fill in EDGAR's item tag for stored filings that have none (BR-35).
+
+    Discovery reads every row of a company's submissions; a filing stored
+    before tags were kept, or one it doesn't keep (an 8-K whose tag omits
+    5.07), gets its tag here.
+
+    Args:
+        conn: Connection with write access.
+        rows: Submissions rows just read.
+
+    Returns:
+        How many filings were updated.
+    """
+    tagged = [(row.accession, row.items) for row in rows if row.items]
+    if not tagged:
+        return 0
+    return conn.execute(
+        """
+        update filings f set edgar_items = v.items
+        from unnest(%s::text[], %s::text[]) as v(accession, items)
+        where f.accession = v.accession and f.edgar_items is null
+        """,
+        ([a for a, _ in tagged], [i for _, i in tagged]),
+    ).rowcount
