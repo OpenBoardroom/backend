@@ -15,6 +15,7 @@ from openboardroom.config import (
     database_url_from_env,
     review_settings_from_env,
 )
+from openboardroom.quality.findings import FindingError, close_dispute, open_dispute, status
 from openboardroom.quality.report import render, tally
 from openboardroom.quality.run import run_checks
 from openboardroom.quality.store import (
@@ -134,7 +135,11 @@ def _show(args: argparse.Namespace) -> int:
     with psycopg.connect(database_url_from_env()) as conn:
         rows = conn.execute(
             """
-            select dc.id, dc.check_id, dc.tier, dc.outcome, dc.evidence
+            select dc.id, dc.check_id, dc.tier, dc.outcome, dc.evidence,
+                   (select f.id from disclosure_findings f where f.check_id = dc.check_id
+                      and f.meeting_id is not distinct from dc.meeting_id
+                      and f.ballot_item_id is not distinct from dc.ballot_item_id
+                      and f.filing_id is not distinct from dc.filing_id)
             from disclosure_checks dc join companies c on c.id = dc.company_id
             where upper(c.ticker) = upper(%s) and dc.season = %s and dc.superseded_at is null
             order by dc.tier desc, dc.check_id, dc.id
@@ -144,9 +149,10 @@ def _show(args: argparse.Namespace) -> int:
         if not rows:
             print(f"quality: no results for {args.ticker} in {args.season}", file=sys.stderr)
             return 1
-        for row_id, check_id, tier, outcome, evidence in rows:
+        for row_id, check_id, tier, outcome, evidence, finding in rows:
             state = review_state(conn, row_id)
-            print(f"{tier:8} {check_id:28} {outcome:14} {state:10} {evidence}")
+            public = f"finding {finding} ({status(conn, finding)})" if finding else ""
+            print(f"{tier:8} {check_id:28} {outcome:14} {state:10} {evidence} {public}".rstrip())
     return 0
 
 
@@ -157,11 +163,27 @@ def _report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dispute_open(args: argparse.Namespace) -> int:
+    settings = review_settings_from_env()
+    with psycopg.connect(settings.database_url, autocommit=True) as conn, conn.transaction():
+        dispute = open_dispute(conn, args.finding, args.raised_by, args.summary, settings.reviewer)
+    print(f"dispute {dispute} opened on finding {args.finding}")
+    return 0
+
+
+def _dispute_close(args: argparse.Namespace) -> int:
+    settings = review_settings_from_env()
+    with psycopg.connect(settings.database_url, autocommit=True) as conn, conn.transaction():
+        close_dispute(conn, args.dispute, args.outcome, settings.reviewer, args.reason)
+    print(f"dispute {args.dispute} closed: {args.outcome}")
+    return 0
+
+
 def _guarded(action: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Namespace], int]:
     def run(args: argparse.Namespace) -> int:
         try:
             return action(args)
-        except (ConfigError, QualityError) as error:
+        except (ConfigError, QualityError, FindingError) as error:
             print(f"quality: {error}", file=sys.stderr)
             return 1
 
@@ -193,5 +215,21 @@ def register(subparsers: SubParsers) -> None:
     review.add_argument("--check", help="only this check id")
     show = add("show", "Print a company's results for the season.", _show)
     show.add_argument("ticker")
+    dispute = commands.add_parser(
+        "dispute", help="Record a correction request on a public finding (needs OBR_REVIEWER)."
+    )
+    disputes = dispute.add_subparsers(dest="dispute_command", required=True)
+    opened = disputes.add_parser("open", help="Open a dispute; the finding shows as disputed.")
+    opened.add_argument("finding", type=int, help="the finding's id")
+    opened.add_argument("--raised-by", required=True, choices=("company", "public", "reviewer"))
+    opened.add_argument("--summary", required=True, help="what the request says")
+    opened.set_defaults(func=_guarded(_dispute_open))
+    closed = disputes.add_parser(
+        "close", help="Close a dispute: the finding is upheld or withdrawn."
+    )
+    closed.add_argument("dispute", type=int, help="the dispute's id")
+    closed.add_argument("--outcome", required=True, choices=("upheld", "withdrawn"))
+    closed.add_argument("--reason", required=True, help="why; shown publicly")
+    closed.set_defaults(func=_guarded(_dispute_close))
     report = add("report", "Print the season's counts per check.", _report)
     report.add_argument("--by-company", action="store_true", help="also per company, per check")

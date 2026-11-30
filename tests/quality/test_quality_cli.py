@@ -148,3 +148,46 @@ def test_review_command_runs_the_session(
     assert main(["quality", "review", "--season", "2026", "--check", "results_tagged"]) == 0
     assert seen == [("quinn", {"season": 2026, "only": "results_tagged"})]
     assert "3 decisions recorded" in capsys.readouterr().out
+
+
+def test_dispute_commands(env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    seen: list[tuple[object, ...]] = []
+
+    def fake_open(conn: object, finding: int, raised_by: str, summary: str, reviewer: str) -> int:
+        seen.append(("open", finding, raised_by, summary, reviewer))
+        return 7
+
+    def fake_close(conn: object, dispute: int, outcome: str, reviewer: str, reason: str) -> None:
+        seen.append(("close", dispute, outcome, reviewer, reason))
+
+    env.setattr("openboardroom.quality.cli.open_dispute", fake_open)
+    env.setattr("openboardroom.quality.cli.close_dispute", fake_close)
+
+    assert main(["quality", "dispute", "open", "3", "--raised-by", "company",
+                 "--summary", "Stated on page 90"]) == 0  # fmt: skip
+    assert "dispute 7 opened on finding 3" in capsys.readouterr().out
+    assert main(["quality", "dispute", "close", "7", "--outcome", "withdrawn",
+                 "--reason", "It is stated on page 90"]) == 0  # fmt: skip
+    assert "dispute 7 closed: withdrawn" in capsys.readouterr().out
+    assert seen == [
+        ("open", 3, "company", "Stated on page 90", "quinn"),
+        ("close", 7, "withdrawn", "quinn", "It is stated on page 90"),
+    ]
+
+
+def test_dispute_commands_refuse(
+    env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from openboardroom.quality.findings import FindingError
+
+    def refuse(*_: object) -> int:
+        raise FindingError("a summary is required")
+
+    env.setattr("openboardroom.quality.cli.open_dispute", refuse)
+    assert main(["quality", "dispute", "open", "3", "--raised-by", "company",
+                 "--summary", " "]) == 1  # fmt: skip
+    assert "a summary is required" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["quality", "dispute", "open", "3", "--raised-by", "lawyer", "--summary", "x"])
+    env.delenv("OBR_REVIEWER")
+    assert main(["quality", "dispute", "close", "7", "--outcome", "upheld", "--reason", "r"]) == 1

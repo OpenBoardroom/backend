@@ -421,3 +421,11 @@ The rerun leaves 86 results awaiting review.
 - **2027:** `uv run obr quality check --season 2027` checks Micron (2027-01-14) and Intuit (2027-01-20): 38 results, 34 meets, 4 not applicable, no misses. The other 98 covered companies read "no proxy discovered yet".
 - **Awaiting review:** still 86, all from 2026.
 
+**Public findings, dry run (BR-35 part C, 2026-11-30).** Ran `dbmate up` (migrations `20261130000002` and `…03`), then `uv run obr quality check --season 2026`, then queried the four views as `web_ro`.
+- `published_disclosure_findings` has 0 rows: no miss has been confirmed yet (#42).
+- `published_disclosure_checks` has 11 rows.
+- `published_disclosure_counts` for 2026: 2,847 subjects, with the buckets summing to 2,847, and 86 awaiting review.
+- 16 upcoming-meeting entries: the 4 December meetings across the 4 proxy checks.
+
+Findings appear here as #42's reviews confirm them. The report pages follow the database connection (#47).
+

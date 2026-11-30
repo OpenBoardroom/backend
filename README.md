@@ -252,6 +252,36 @@ For a results filing neither path finds, add it by hand: `uv run obr discover --
 | `uv run obr quality show TICKER [--season YYYY]` | Print a company's results and their review states |
 | `uv run obr quality report --season YYYY [--by-company]` | Counts per check: subjects, companies, meets, confirmed misses, not applicable, and awaiting review. There is no score or ranking. Upcoming meetings checked on their proxies are listed by name and date. Companies with no meeting to check are listed separately as not checked, with the reason ("no proxy discovered yet" while the season is open) |
 
+#### Public findings
+
+Part C of #35 (spec `2026-11-30-vote-disclosure-findings-design.md`; ADR-0004). A **finding** is a miss a person confirmed. It gets a stable id and a public status, and only findings name a company: unconfirmed results appear only as anonymous counts.
+
+| Status | When |
+|---|---|
+| `verified` | A person confirmed the miss |
+| `resolved` | A later check run found the check now passes: the company corrected it |
+| `disputed` | A correction request is open |
+| `withdrawn` | A person dismissed it after confirming. It stays public with the reason |
+
+**What changes a status:**
+- A confirmation stands until a person dismisses it, or a run finds the check passing.
+- A re-run that only changes the wording or data puts the new result back in review. The public evidence stays what a person confirmed.
+- Every change is kept with its date.
+
+| Command | What it does |
+|---|---|
+| `uv run obr quality show TICKER` | Each result, and for findings, `finding N (status)` |
+| `uv run obr quality dispute open FINDING --raised-by company\|public\|reviewer --summary TEXT` | Record a correction request; the finding shows as `disputed` |
+| `uv run obr quality dispute close DISPUTE --outcome upheld\|withdrawn --reason TEXT` | `upheld`: verified again, unless the company corrected it meanwhile. `withdrawn`: records a dismissal, and the finding stays public as withdrawn. The reason is shown publicly |
+
+The frontend reads four views as `web_ro`:
+- `published_disclosure_findings`: findings with status, confirmed evidence and dates
+- `published_disclosure_finding_events`: each finding's history
+- `published_disclosure_counts`: anonymous counts per season and check. The buckets `meets`, `not_applicable`, `awaiting_review`, `dismissed`, `verified` and `disputed` sum to `subjects`
+- `published_disclosure_checks`: the check definitions, written from the code's list by each `obr quality check`
+
+The report pages come after the database connection (#47).
+
 ## License
 
 Code is licensed AGPL-3.0-only; see `LICENSE`. The license for generated content is set by ADR-0002 in [OpenBoardroom/architecture](https://github.com/OpenBoardroom/architecture).
