@@ -416,3 +416,8 @@ The reviews are Quinn's: `uv run obr quality review --season 2026`, one check at
 
 The rerun leaves 86 results awaiting review.
 
+**Upcoming meetings (same day, Quinn).** Proxy checks now also run before the meeting (spec update 2026-11-30).
+- **2026:** 100 companies are checked, including Tesla (2026-12-03), Microsoft and Palo Alto Networks (2026-12-08) and Cisco (2026-12-15) on their proxies. That added 67 results, all of them meets or not applicable.
+- **2027:** `uv run obr quality check --season 2027` checks Micron (2027-01-14) and Intuit (2027-01-20): 38 results, 34 meets, 4 not applicable, no misses. The other 98 covered companies read "no proxy discovered yet".
+- **Awaiting review:** still 86, all from 2026.
+
