@@ -1,0 +1,395 @@
+"""The 11 vote-disclosure checks, in two tiers (BR-35).
+
+Spec: 2026-11-30-vote-disclosure-checks-design.md.
+
+Each check turns stored data into an outcome (``meets``, ``misses``,
+``not_applicable``, ``unclear``) and evidence from fixed templates with only
+facts filled in, so every company gets the same words. A ``misses`` or
+``unclear`` result waits for a person; nothing here judges a company.
+"""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+import psycopg
+
+from openboardroom.quality.calendar import business_days_after
+from openboardroom.quality.scope import (
+    LINK_DAYS,
+    Item,
+    Meeting,
+    ResultsFiling,
+    first_results_filing,
+)
+
+Outcome = Literal["meets", "misses", "not_applicable", "unclear"]
+Tier = Literal["required", "practice"]
+Subject = Literal["meeting", "item", "filing", "proxy"]
+
+# Words no evidence may use: findings state facts, never judgments.
+BANNED_WORDS = ("violation", "failed to", "non-compliant", "should")
+DEADLINE_BUSINESS_DAYS = 4
+FREQUENCY_DAYS = 150
+# Words of converted text per 10 KB of raw document below which a proxy is
+# likely scanned images (spec: a starting point, tuned on the 2026 proxies).
+WORDS_PER_10KB = 200
+_NOT_APPLICABLE_CATEGORIES = {"auditor_ratification"}
+_FREQUENCY = re.compile(
+    r"(?is)\b(board|directors|company)\b.{0,200}?\b(determined|decided|will hold|intends to hold)"
+    r"\b.{0,200}?\b(every\s+(one|two|three|1|2|3)\s+years?|every\s+year|each\s+year|annual(ly)?)\b"
+)
+_AMENDS = re.compile(
+    r"(?is)amends\s+the\s+current\s+report\s+on\s+form\s+8-k\s+filed\b.{0,120}?\bon\s+"
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(\d{1,2}),\s+(\d{4})"
+)
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class CheckContext:
+    """What every check may read besides the database.
+
+    Attributes:
+        today: The day of the run.
+        text_dir: ``cache/text``: converted filings.
+        raw_dir: ``cache/raw``: raw filings.
+    """
+
+    today: date
+    text_dir: Path
+    raw_dir: Path
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """One check's outcome for one subject."""
+
+    outcome: Outcome
+    evidence: str
+    source_url: str | None
+
+
+@dataclass(frozen=True)
+class Check:
+    """A registered check.
+
+    Attributes:
+        id: Stable id, stored with each result.
+        tier: ``required`` (a rule requires it) or ``practice``.
+        subject: What it's checked against; ``proxy`` takes a ``Meeting`` and
+            checks its proxy filing.
+        basis: The rule or practice, as the spec states it.
+        evaluate: Stored data to an outcome.
+        templates: Every evidence template it uses, for the neutrality test.
+    """
+
+    id: str
+    tier: Tier
+    subject: Subject
+    basis: str
+    evaluate: Callable[[psycopg.Connection, Any, CheckContext], CheckResult]
+    templates: tuple[str, ...]
+
+
+def _text(ctx: CheckContext, accession: str) -> str | None:
+    path = ctx.text_dir / f"{accession}.txt"
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _active(item: Item) -> bool:
+    return item.status != "withdrawn"
+
+
+# --- Tier 1: required disclosures ---------------------------------------------------
+
+
+def _earliest_results(conn: psycopg.Connection, meeting: Meeting) -> ResultsFiling | None:
+    """The first results filing: preliminary results count (5.07 allows them)."""
+    linked = first_results_filing(conn, meeting)
+    row = conn.execute(
+        "select min(filed_at::date) from filings where company_id = %s "
+        "and form in ('8-K', '8-K/A') and filed_at::date between %s and %s",
+        (meeting.company_id, meeting.meeting_date, meeting.meeting_date + timedelta(LINK_DAYS)),
+    ).fetchone()
+    earliest = row[0] if row else None
+    if linked is None or earliest is None or earliest >= linked.filed_at:
+        return linked
+    first = conn.execute(
+        "select id from filings where company_id = %s and form in ('8-K', '8-K/A') "
+        "and filed_at::date = %s order by id limit 1",
+        (meeting.company_id, earliest),
+    ).fetchone()
+    assert first is not None
+    return ResultsFiling(first[0], linked.company_id, linked.accession, linked.form, earliest,
+                         linked.stage, linked.edgar_items, linked.source_url, linked.meeting_id,
+                         linked.competing)  # fmt: skip
+
+
+TIMELY = "Results filed {filed} ({days} business days after the {meeting} meeting)"
+
+
+def _results_timely(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
+    filing = _earliest_results(conn, meeting)
+    if filing is None:
+        return CheckResult("not_applicable", "No results filing stored", None)
+    if filing.competing:
+        return CheckResult(
+            "unclear", "Results filing also follows another meeting", filing.source_url
+        )
+    days = business_days_after(meeting.meeting_date, filing.filed_at)
+    outcome: Outcome = "meets" if days <= DEADLINE_BUSINESS_DAYS else "misses"
+    evidence = TIMELY.format(filed=filing.filed_at, days=days, meeting=meeting.meeting_date)
+    return CheckResult(outcome, evidence, filing.source_url)
+
+
+FILED_MISSING = "No results filing found by {by}; searched 8-K and 8-K/A from {start}"
+
+
+def _results_filed(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
+    filing = first_results_filing(conn, meeting)
+    if filing is not None:
+        return CheckResult("meets", f"Results filed {filing.filed_at}", filing.source_url)
+    by = meeting.meeting_date + timedelta(LINK_DAYS)
+    note = conn.execute(
+        "select 1 from data_quality_notes where kind = 'results_missing' and meeting_id = %s "
+        "and resolved_at is null",
+        (meeting.meeting_id,),
+    ).fetchone()
+    if note is None or ctx.today < by:
+        return CheckResult("unclear", "Results not yet searched for", None)
+    return CheckResult("misses", FILED_MISSING.format(by=by, start=meeting.meeting_date), None)
+
+
+FREQUENCY_MISSING = (
+    "No decision on say-on-pay frequency found within 150 days of the {meeting} meeting"
+)
+
+
+def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
+    has_vote = conn.execute(
+        "select 1 from ballot_items where meeting_id = %s and category = 'say_on_pay_frequency' "
+        "and published_at is not null and status <> 'withdrawn'",
+        (meeting.meeting_id,),
+    ).fetchone()
+    if has_vote is None:
+        return CheckResult("not_applicable", "No say-on-pay frequency vote at this meeting", None)
+    last = meeting.meeting_date + timedelta(FREQUENCY_DAYS)
+    filings = conn.execute(
+        "select accession, filed_at::date, source_url from filings where company_id = %s "
+        "and form in ('8-K', '8-K/A') and filed_at::date between %s and %s order by filed_at",
+        (meeting.company_id, meeting.meeting_date, last),
+    ).fetchall()
+    for accession, filed, url in filings:
+        text = _text(ctx, accession)
+        if text is not None and _FREQUENCY.search(text):
+            return CheckResult(
+                "meets", f"Decision on say-on-pay frequency disclosed in {accession} ({filed})", url
+            )
+    if ctx.today <= last:
+        return CheckResult("unclear", "150 days after the meeting haven't passed", None)
+    return CheckResult("misses", FREQUENCY_MISSING.format(meeting=meeting.meeting_date), None)
+
+
+REQUIRED_MISSING = "No vote standard stated for item {number} ({title})"
+
+
+def _vote_required(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> CheckResult:
+    if not _active(item):
+        return CheckResult("not_applicable", f"Item {item.number} was withdrawn", item.source_url)
+    if item.category in _NOT_APPLICABLE_CATEGORIES:
+        return CheckResult("not_applicable", "Auditor ratification is outside Item 21(a)",
+                           item.source_url)  # fmt: skip
+    if item.vote_standard_text and item.vote_standard_text.strip():
+        return CheckResult("meets", f"Vote standard stated for item {item.number}", item.source_url)
+    evidence = REQUIRED_MISSING.format(number=item.number, title=item.title or "untitled")
+    return CheckResult("misses", evidence, item.source_url)
+
+
+COUNTING_MISSING = (
+    "No treatment of abstentions or broker non-votes stated for item {number} ({title})"
+)
+
+
+def _vote_counting(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> CheckResult:
+    if not _active(item):
+        return CheckResult("not_applicable", f"Item {item.number} was withdrawn", item.source_url)
+    if item.vote_base == "plurality" or item.abstentions_count_against is not None:
+        return CheckResult(
+            "meets", f"Treatment of abstentions stated for item {item.number}", item.source_url
+        )
+    evidence = COUNTING_MISSING.format(number=item.number, title=item.title or "untitled")
+    return CheckResult("misses", evidence, item.source_url)
+
+
+# --- Tier 2: filing practices -------------------------------------------------------
+
+
+def _machine_readable(
+    conn: psycopg.Connection, filing: ResultsFiling, ctx: CheckContext
+) -> CheckResult:
+    if filing.stage == "reconciled":
+        return CheckResult("meets", f"Vote counts read from the text of {filing.accession}",
+                           filing.source_url)  # fmt: skip
+    return CheckResult("unclear", f"Counts not yet verified in the text of {filing.accession}",
+                       filing.source_url)  # fmt: skip
+
+
+PLAIN_MISSING = "Vote standard for item {number} ({title}) doesn't name a base and threshold"
+
+
+def _plain(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> CheckResult:
+    if not _active(item) or item.category in _NOT_APPLICABLE_CATEGORIES:
+        return CheckResult("not_applicable", f"Not checked for item {item.number}", item.source_url)
+    named = item.vote_base not in (None, "other") and (
+        item.vote_base == "plurality" or item.vote_threshold_pct is not None
+    )
+    if named:
+        return CheckResult(
+            "meets", f"Vote standard for item {item.number} names its base and threshold",
+            item.source_url,
+        )  # fmt: skip
+    evidence = PLAIN_MISSING.format(number=item.number, title=item.title or "untitled")
+    return CheckResult("misses", evidence, item.source_url)
+
+
+SEARCHABLE = "Proxy text has {words} words for {kb} KB"
+
+
+def _searchable(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
+    raw = ctx.raw_dir / f"{meeting.proxy_accession}.htm"
+    text = _text(ctx, meeting.proxy_accession)
+    if not raw.is_file() or text is None:
+        return CheckResult("unclear", "Proxy not in the cache", None)
+    size = raw.stat().st_size
+    words = len(text.split())
+    kb = max(1, round(size / 1024))
+    evidence = SEARCHABLE.format(words=words, kb=kb)
+    outcome: Outcome = "meets" if words * 10240 >= WORDS_PER_10KB * size else "misses"
+    return CheckResult(outcome, evidence, None)
+
+
+TAG = "EDGAR item tag: {items}"
+
+
+def _tagged(conn: psycopg.Connection, filing: ResultsFiling, ctx: CheckContext) -> CheckResult:
+    if filing.edgar_items is None:
+        return CheckResult("unclear", "EDGAR item tag not stored", filing.source_url)
+    tagged = "5.07" in {item.strip() for item in filing.edgar_items.split(",")}
+    return CheckResult("meets" if tagged else "misses", TAG.format(items=filing.edgar_items),
+                       filing.source_url)  # fmt: skip
+
+
+STANDALONE_MISSING = (
+    "Results filed in an amendment to the 8-K filed {date}; no results filing from that date is "
+    "stored"
+)
+
+
+def _standalone(conn: psycopg.Connection, filing: ResultsFiling, ctx: CheckContext) -> CheckResult:
+    if filing.form == "8-K":
+        return CheckResult("meets", f"Results filed in their own 8-K ({filing.accession})",
+                           filing.source_url)  # fmt: skip
+    text = _text(ctx, filing.accession)
+    found = _AMENDS.search(text) if text else None
+    if found is None:
+        return CheckResult("unclear", "What the 8-K/A amends isn't stated in a form we read",
+                           filing.source_url)  # fmt: skip
+    amended = date(int(found[3]), _MONTHS.index(found[1]) + 1, int(found[2]))
+    original = conn.execute(
+        """
+        select 1 from filings f where f.company_id = %s and f.form in ('8-K', '8-K/A')
+          and f.filed_at::date = %s and (f.edgar_items like '%%5.07%%' or exists (
+              select 1 from vote_results vr where vr.source_filing_id = f.id))
+        """,
+        (filing.company_id, amended),
+    ).fetchone()
+    if original is not None:
+        return CheckResult("meets", f"Amends the results 8-K filed {amended}", filing.source_url)
+    return CheckResult("misses", STANDALONE_MISSING.format(date=amended), filing.source_url)
+
+
+def _outcome(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> CheckResult:
+    if not _active(item):
+        return CheckResult("not_applicable", f"Item {item.number} was withdrawn", item.source_url)
+    rows = conn.execute(
+        """
+        select vr.outcome, f.source_url from vote_results vr
+        join filings f on f.id = vr.source_filing_id
+        where vr.ballot_item_id = %s and f.stage = 'reconciled'
+        """,
+        (item.ballot_item_id,),
+    ).fetchall()
+    if not rows:
+        return CheckResult("unclear", f"No results stored for item {item.number}", None)
+    outcomes = {outcome for outcome, _ in rows}
+    url = rows[0][1]
+    if "not_presented" in outcomes:
+        return CheckResult("not_applicable", f"Item {item.number} was not presented", url)
+    if outcomes - {None}:
+        return CheckResult("meets", f"Outcome stated for item {item.number}", url)
+    return CheckResult("misses", f"No outcome stated for item {item.number}", url)
+
+
+CHECKS: tuple[Check, ...] = (
+    Check("results_timely", "required", "meeting",
+          "Form 8-K Item 5.07: results within four business days of the meeting",
+          _results_timely, (TIMELY, "No results filing stored",
+                            "Results filing also follows another meeting")),
+    Check("results_filed", "required", "meeting", "Form 8-K Item 5.07: results are filed",
+          _results_filed, (FILED_MISSING, "Results filed {filed}", "Results not yet searched for")),
+    Check("frequency_decision_disclosed", "required", "meeting",
+          "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days",
+          _frequency, (FREQUENCY_MISSING, "No say-on-pay frequency vote at this meeting",
+                       "Decision on say-on-pay frequency disclosed in {accession} ({filed})",
+                       "150 days after the meeting haven't passed")),
+    Check("vote_required_stated", "required", "item",
+          "Schedule 14A Item 21(a): the vote required, except for auditor approval",
+          _vote_required, (REQUIRED_MISSING, "Vote standard stated for item {number}",
+                           "Auditor ratification is outside Item 21(a)",
+                           "Item {number} was withdrawn")),
+    Check("vote_counting_stated", "required", "item",
+          "Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes",
+          _vote_counting, (COUNTING_MISSING, "Treatment of abstentions stated for item {number}")),
+    Check("results_machine_readable", "practice", "filing", "Vote counts are readable text",
+          _machine_readable, ("Vote counts read from the text of {accession}",
+                              "Counts not yet verified in the text of {accession}")),
+    Check("vote_standard_plain", "practice", "item",
+          "The vote required names its base and threshold", _plain,
+          (PLAIN_MISSING, "Vote standard for item {number} names its base and threshold",
+           "Not checked for item {number}")),
+    Check("proxy_searchable", "practice", "proxy", "The proxy is searchable text", _searchable,
+          (SEARCHABLE, "Proxy not in the cache")),
+    Check("results_tagged", "practice", "filing", "EDGAR's item tag includes 5.07", _tagged,
+          (TAG, "EDGAR item tag not stored")),
+    Check("results_standalone", "practice", "filing", "Results are in their own filing",
+          _standalone, (STANDALONE_MISSING, "Results filed in their own 8-K ({accession})",
+                        "Amends the results 8-K filed {date}",
+                        "What the 8-K/A amends isn't stated in a form we read")),
+    Check("outcome_stated", "practice", "item", "Each item's outcome is stated in words",
+          _outcome, ("Outcome stated for item {number}", "No outcome stated for item {number}",
+                     "No results stored for item {number}", "Item {number} was not presented")),
+)  # fmt: skip
+
+
+def by_id(check_id: str) -> Check:
+    """The registered check with ``check_id``.
+
+    Args:
+        check_id: A check's id.
+
+    Returns:
+        The check.
+
+    Raises:
+        KeyError: For an unknown id.
+    """
+    for check in CHECKS:
+        if check.id == check_id:
+            return check
+    raise KeyError(check_id)
