@@ -108,8 +108,20 @@ def test_subjects_that_leave_scope_are_superseded(conn: psycopg.Connection, tmp_
     _seed(conn)
     _run(conn, tmp_path)
     before = _live(conn)
-    conn.execute("update meetings set meeting_date = '2026-12-20'")  # not yet held
+    conn.execute("update meetings set meeting_date = '2025-06-01'")  # out of the season
 
     _run(conn, tmp_path)
 
     assert before > 0 and _live(conn) == 0
+
+
+def test_upcoming_meetings_get_proxy_checks_only(conn: psycopg.Connection, tmp_path: Path) -> None:
+    seed_filing(conn, "0000320193-26-000001", stage="published", meeting_date=date(2026, 12, 20))
+    conn.execute("update ballot_items set published_at = now()")
+
+    _run(conn, tmp_path)
+
+    checks = {c for (c,) in conn.execute(
+        "select distinct check_id from disclosure_checks where superseded_at is null"
+    ).fetchall()}  # fmt: skip
+    assert checks == {c.id for c in CHECKS if c.phase == "proxy"}

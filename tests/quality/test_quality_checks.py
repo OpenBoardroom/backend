@@ -381,3 +381,10 @@ def test_frequency_decision_wording(sentence: str, decided: bool) -> None:
     from openboardroom.quality.checks import _FREQUENCY  # pyright: ignore[reportPrivateUsage]
 
     assert (_FREQUENCY.search(sentence) is not None) is decided
+
+
+def test_each_check_has_a_phase() -> None:
+    assert {c.id for c in CHECKS if c.phase == "proxy"} == {
+        "vote_required_stated", "vote_counting_stated", "vote_standard_plain", "proxy_searchable",
+    }  # fmt: skip
+    assert all(c.phase in ("proxy", "results") for c in CHECKS)

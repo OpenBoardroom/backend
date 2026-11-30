@@ -129,3 +129,15 @@ def test_decide_meeting_keeps_to_one_outcome(conn: psycopg.Connection, tmp_path:
 
     assert decided == 1
     assert review_state(conn, rows[0][0]) == "pending"
+
+
+def test_upcoming_meetings_come_first(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn, tmp_path)  # a held meeting with misses
+    seed_filing(conn, "0000320193-27-000001", stage="published", meeting_date=date(2027, 6, 1))
+    conn.execute("update ballot_items set published_at = now(), vote_standard_text = null")
+    run_checks(conn, 2026, TODAY, tmp_path / "text", tmp_path / "raw")
+    run_checks(conn, 2027, TODAY, tmp_path / "text", tmp_path / "raw")
+
+    first = pending(conn)[0]
+
+    assert first.meeting_date == date(2027, 6, 1)

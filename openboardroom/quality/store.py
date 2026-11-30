@@ -7,6 +7,7 @@ review's decision, or ``pending``.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Literal
 
 import psycopg
@@ -93,6 +94,7 @@ class PendingCheck:
     evidence: str
     source_url: str | None
     meeting_id: int | None
+    meeting_date: date | None = None
 
 
 # The meeting a result belongs to, whatever its subject (an item's meeting, or a
@@ -141,7 +143,9 @@ def review_state(conn: psycopg.Connection, check_row_id: int) -> str:
 
 
 def pending(conn: psycopg.Connection, season: int | None = None) -> list[PendingCheck]:
-    """Live misses and unclear results with no review, oldest first.
+    """Live misses and unclear results with no review, upcoming meetings first.
+
+    Upcoming meetings come soonest first; the rest follow, oldest first.
 
     Args:
         conn: Database connection.
@@ -156,15 +160,24 @@ def pending(conn: psycopg.Connection, season: int | None = None) -> list[Pending
                case when dc.ballot_item_id is not null then 'item ' || bi.number
                     when dc.meeting_id is not null then 'meeting ' || dm.meeting_date
                     else f.accession end,
-               dc.outcome, dc.evidence, dc.source_url, {_MEETING}
+               dc.outcome, dc.evidence, dc.source_url, mm.id, mm.meeting_date
         {_JOINS}
+        left join meetings mm on mm.id = {_MEETING}
         where dc.superseded_at is null and dc.outcome in ('misses', 'unclear')
           and {_LATEST} is null and (%(season)s::int is null or dc.season = %(season)s)
         order by dc.measured_at, dc.id
         """,  # noqa: S608 - fixed fragments
         {"season": season},
     ).fetchall()
-    return [PendingCheck(*row) for row in rows]
+    found = [PendingCheck(*row) for row in rows]
+    # Upcoming meetings first, soonest first: their findings are time-sensitive.
+    today = datetime.now(UTC).date()
+    return sorted(
+        found,
+        key=lambda p: (
+            (0, p.meeting_date) if p.meeting_date and p.meeting_date >= today else (1, date.min)
+        ),
+    )
 
 
 def decide(

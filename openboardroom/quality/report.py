@@ -12,7 +12,7 @@ from typing import TextIO
 import psycopg
 
 from openboardroom.quality.checks import CHECKS
-from openboardroom.quality.scope import not_checked
+from openboardroom.quality.scope import meetings, not_checked
 
 TIER_NAMES = {"required": "Required disclosures", "practice": "Filing practices"}
 _COUNTS = """
@@ -53,6 +53,7 @@ class Tally:
 
     rows: list[TallyRow]
     not_checked: list[tuple[str, str]]
+    upcoming: list[tuple[str, date]]
 
 
 def tally(conn: psycopg.Connection, season: int, today: date) -> Tally:
@@ -74,7 +75,10 @@ def tally(conn: psycopg.Connection, season: int, today: date) -> Tally:
         ).fetchone()
         assert counts is not None
         rows.append(TallyRow(check.id, check.tier, *counts))
-    return Tally(rows, not_checked(conn, season, today))
+    upcoming = [(m.ticker, m.meeting_date)
+                for m in meetings(conn, season, today, held_only=False)
+                if m.meeting_date >= today]  # fmt: skip
+    return Tally(rows, not_checked(conn, season, today), upcoming)
 
 
 def _by_company(conn: psycopg.Connection, season: int) -> list[tuple[str, TallyRow]]:
@@ -123,6 +127,9 @@ def render(
         print("By company", file=out)
         for ticker, row in _by_company(conn, season):
             print(f"  {ticker} {row.check_id}: {_line(row)}", file=out)
+    if result.upcoming:
+        listed = ", ".join(f"{ticker} ({day})" for ticker, day in result.upcoming)
+        print(f"Upcoming meetings checked on their proxies: {listed}", file=out)
     if result.not_checked:
         listed = ", ".join(f"{ticker} ({reason})" for ticker, reason in result.not_checked)
         print(f"Not checked: {listed}", file=out)

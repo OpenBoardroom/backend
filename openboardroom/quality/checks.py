@@ -100,6 +100,9 @@ class Check:
         basis: The rule or practice, as the spec states it.
         evaluate: Stored data to an outcome.
         templates: Every evidence template it uses, for the neutrality test.
+        phase: ``proxy`` checks run once the proxy is published, before the
+            meeting too (spec update 2026-11-30); ``results`` checks wait until
+            the meeting is held.
     """
 
     id: str
@@ -108,6 +111,7 @@ class Check:
     basis: str
     evaluate: Callable[[psycopg.Connection, Any, CheckContext], CheckResult]
     templates: tuple[str, ...]
+    phase: Literal["proxy", "results"] = "results"
 
 
 def _text(ctx: CheckContext, accession: str) -> str | None:
@@ -383,19 +387,20 @@ CHECKS: tuple[Check, ...] = (
           "Schedule 14A Item 21(a): the vote required, except for auditor approval",
           _vote_required, (REQUIRED_MISSING, "Vote standard stated for item {number}",
                            "Auditor ratification is outside Item 21(a)",
-                           "Item {number} was withdrawn")),
+                           "Item {number} was withdrawn"), phase="proxy"),
     Check("vote_counting_stated", "required", "item",
           "Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes",
-          _vote_counting, (COUNTING_MISSING, "Treatment of abstentions stated for item {number}")),
+          _vote_counting, (COUNTING_MISSING, "Treatment of abstentions stated for item {number}"),
+          phase="proxy"),
     Check("results_machine_readable", "practice", "filing", "Vote counts are readable text",
           _machine_readable, ("Vote counts read from the text of {accession}",
                               "Counts not yet verified in the text of {accession}")),
     Check("vote_standard_plain", "practice", "item",
           "The vote required names its base and threshold", _plain,
           (PLAIN_MISSING, "Vote standard for item {number} names its base and threshold",
-           "Not checked for item {number}")),
+           "Not checked for item {number}"), phase="proxy"),
     Check("proxy_searchable", "practice", "proxy", "The proxy is searchable text", _searchable,
-          (SEARCHABLE, "Proxy not in the cache")),
+          (SEARCHABLE, "Proxy not in the cache"), phase="proxy"),
     Check("results_tagged", "practice", "filing", "EDGAR's item tag includes 5.07", _tagged,
           (TAG, "EDGAR item tag not stored")),
     Check("results_standalone", "practice", "filing", "Results are in their own filing",

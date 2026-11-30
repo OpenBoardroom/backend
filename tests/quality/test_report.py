@@ -79,3 +79,15 @@ def test_only_confirmed_misses_count(conn: psycopg.Connection, tmp_path: Path) -
         "where check_id = 'results_tagged' and outcome = 'unclear'"
     )
     assert _row(tally(conn, 2026, TODAY), "results_tagged").confirmed_misses == 0
+
+
+def test_report_lists_upcoming_meetings(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn, tmp_path)
+    seed_filing(conn, "0000320193-26-000009", stage="published", meeting_date=date(2026, 12, 20))
+    conn.execute("update ballot_items set published_at = now()")
+    run_checks(conn, 2026, TODAY, tmp_path / "text", tmp_path / "raw")
+    out = io.StringIO()
+
+    render(tally(conn, 2026, TODAY), out)
+
+    assert "Upcoming meetings checked on their proxies: AAPL (2026-12-20)" in out.getvalue()

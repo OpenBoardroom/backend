@@ -99,8 +99,8 @@ def test_not_checked_reasons(conn: psycopg.Connection, tmp_path: Path) -> None:
     seed_filing(conn, "0000000005-26-000001", stage="published",
                 meeting_date=date(2026, 3, 1), cik="0000000005", ticker="HLD")  # fmt: skip
 
+    # LAT's meeting is upcoming: it is checked on its proxy, so it's not listed.
     assert scope.not_checked(conn, 2026, TODAY) == [
-        ("LAT", "meeting not yet held"),
         ("NEX", "proxy not extracted"),
         ("NOP", "no proxy discovered"),
         ("OOS", "proxy out of scope"),
@@ -115,3 +115,16 @@ def test_results_filings_lists_each_filing_once(conn: psycopg.Connection) -> Non
     filings = scope.results_filings(conn, 2026, TODAY)
 
     assert [f.filing_id for f in filings] == [shared]
+
+
+def test_upcoming_meetings_are_in_scope_for_proxy_checks(conn: psycopg.Connection) -> None:
+    held = _meeting(conn, "0000320193-26-000001", date(2026, 3, 1))
+    upcoming = _meeting(conn, "0000320193-26-000002", date(2026, 12, 20))
+
+    assert [m.meeting_id for m in scope.meetings(conn, 2026, TODAY)] == [held]
+    assert [m.meeting_id for m in scope.meetings(conn, 2026, TODAY, held_only=False)] == [
+        held, upcoming,
+    ]  # fmt: skip
+    assert {i.meeting_id for i in scope.items(conn, 2026, TODAY, held_only=False)} == {
+        held, upcoming,
+    }  # fmt: skip

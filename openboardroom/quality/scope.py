@@ -75,13 +75,17 @@ def _bounds(season: int) -> tuple[date, date]:
     return date(season, 1, 1), date(season + 1, 1, 1)
 
 
-def meetings(conn: psycopg.Connection, season: int, today: date) -> list[Meeting]:
-    """The season's meetings held before ``today``, by date.
+def meetings(
+    conn: psycopg.Connection, season: int, today: date, *, held_only: bool = True
+) -> list[Meeting]:
+    """The season's meetings, by date: held before ``today``, or all of them.
 
     Args:
         conn: Database connection.
         season: The meetings' year.
         today: The day of the run.
+        held_only: Only meetings already held (for results checks); all of the
+            season's meetings for proxy checks.
 
     Returns:
         The meetings.
@@ -93,21 +97,25 @@ def meetings(conn: psycopg.Connection, season: int, today: date) -> list[Meeting
         from meetings m
         join companies c on c.id = m.company_id
         join filings f on f.id = m.proxy_filing_id
-        where m.meeting_date >= %s and m.meeting_date < %s and m.meeting_date < %s
+        where m.meeting_date >= %s and m.meeting_date < %s
+          and (not %s or m.meeting_date < %s)
         order by m.meeting_date, m.id
         """,
-        (first, after, today),
+        (first, after, held_only, today),
     ).fetchall()
     return [Meeting(*row) for row in rows]
 
 
-def items(conn: psycopg.Connection, season: int, today: date) -> list[Item]:
-    """The published items of the season's held meetings, in ballot order.
+def items(
+    conn: psycopg.Connection, season: int, today: date, *, held_only: bool = True
+) -> list[Item]:
+    """The published items of the season's meetings, in ballot order.
 
     Args:
         conn: Database connection.
         season: The meetings' year.
         today: The day of the run.
+        held_only: Only items at meetings already held.
 
     Returns:
         The items, withdrawn ones included (their checks are not applicable).
@@ -122,10 +130,11 @@ def items(conn: psycopg.Connection, season: int, today: date) -> list[Item]:
         join meetings m on m.id = bi.meeting_id
         join filings f on f.id = m.proxy_filing_id
         where bi.published_at is not null
-          and m.meeting_date >= %s and m.meeting_date < %s and m.meeting_date < %s
+          and m.meeting_date >= %s and m.meeting_date < %s
+          and (not %s or m.meeting_date < %s)
         order by m.meeting_date, m.id, bi.id
         """,
-        (first, after, today),
+        (first, after, held_only, today),
     ).fetchall()
     return [Item(*row) for row in rows]
 
@@ -203,7 +212,10 @@ def results_filings(conn: psycopg.Connection, season: int, today: date) -> list[
 
 
 def not_checked(conn: psycopg.Connection, season: int, today: date) -> list[tuple[str, str]]:
-    """Covered companies with no held meeting in the season, and why.
+    """Covered companies with no meeting in the season to check, and why.
+
+    A company whose meeting is still to come is checked on its proxy, so it
+    isn't listed (spec update 2026-11-30).
 
     Args:
         conn: Database connection.
@@ -211,12 +223,12 @@ def not_checked(conn: psycopg.Connection, season: int, today: date) -> list[tupl
         today: The day of the run.
 
     Returns:
-        ``(ticker, reason)`` by ticker. The reason is "meeting not yet held",
-        "proxy out of scope", "proxy not extracted", or "no proxy discovered".
+        ``(ticker, reason)`` by ticker. The reason is "proxy out of scope",
+        "proxy not extracted", or "no proxy discovered".
     """
     first, after = _bounds(season)
     last = min(date(season, 12, 31), today)
-    held = {m.company_id for m in meetings(conn, season, today)}
+    held = {m.company_id for m in meetings(conn, season, today, held_only=False)}
     out: list[tuple[str, str]] = []
     for company in covered_companies(conn, INDEX, first, last):
         if company.company_id in held:
@@ -224,24 +236,16 @@ def not_checked(conn: psycopg.Connection, season: int, today: date) -> list[tupl
         row = conn.execute(
             """
             select
-              exists (select 1 from meetings where company_id = %(c)s
-                      and meeting_date >= %(today)s and meeting_date < %(after)s),
               exists (select 1 from filings where company_id = %(c)s and form = 'DEF 14A'
                       and stage = 'out_of_scope' and filed_at >= %(from)s and filed_at < %(after)s),
               exists (select 1 from filings where company_id = %(c)s and form = 'DEF 14A'
                       and filed_at >= %(from)s and filed_at < %(after)s)
             """,
-            {
-                "c": company.company_id,
-                "today": today,
-                "after": after,
-                "from": date(season - 1, 7, 1),
-            },  # fmt: skip
+            {"c": company.company_id, "after": after, "from": date(season - 1, 7, 1)},
         ).fetchone()
-        later, out_of_scope, proxy = row if row else (False, False, False)
+        out_of_scope, proxy = row if row else (False, False)
         reason = (
-            "meeting not yet held" if later
-            else "proxy out of scope" if out_of_scope
+            "proxy out of scope" if out_of_scope
             else "proxy not extracted" if proxy
             else "no proxy discovered"
         )  # fmt: skip

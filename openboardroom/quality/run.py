@@ -58,18 +58,24 @@ def run_checks(
     ctx = CheckContext(today=today, text_dir=text_dir, raw_dir=raw_dir)
     recorded: Counter[str] = Counter()
     outcomes: Counter[str] = Counter()
-    meetings = scope.meetings(conn, season, today)
+    held = scope.meetings(conn, season, today)
+    every = scope.meetings(conn, season, today, held_only=False)
     subjects: list[_Subject] = []
+    # Proxy checks cover every meeting with a published proxy, upcoming ones
+    # included; results checks only meetings already held (spec update 2026-11-30).
     for check in CHECKS:
+        meetings = every if check.phase == "proxy" else held
         if check.subject == "meeting":
             subjects += [_subject(check, m, m.company_id, "meeting_id", m.meeting_id)
                          for m in meetings]  # fmt: skip
         elif check.subject == "proxy":
             subjects += [_subject(check, m, m.company_id, "filing_id", m.proxy_filing_id)
                          for m in meetings]  # fmt: skip
-    for item in scope.items(conn, season, today):
+    held_items = {i.ballot_item_id for i in scope.items(conn, season, today)}
+    for item in scope.items(conn, season, today, held_only=False):
         subjects += [_subject(c, item, item.company_id, "ballot_item_id", item.ballot_item_id)
-                     for c in CHECKS if c.subject == "item"]  # fmt: skip
+                     for c in CHECKS if c.subject == "item"
+                     and (c.phase == "proxy" or item.ballot_item_id in held_items)]  # fmt: skip
     for filing in scope.results_filings(conn, season, today):
         subjects += [_subject(c, filing, filing.company_id, "filing_id", filing.filing_id)
                      for c in CHECKS if c.subject == "filing"]  # fmt: skip
