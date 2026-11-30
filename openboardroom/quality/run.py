@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from psycopg import sql
 
-from openboardroom.quality import scope
+from openboardroom.quality import findings, scope
 from openboardroom.quality.checks import CHECKS, Check, CheckContext
 from openboardroom.quality.store import SubjectColumn, record
 
@@ -85,6 +86,15 @@ def run_checks(
         with conn.transaction():
             result = check.evaluate(conn, subject, ctx)
             recorded[record(conn, check, season, company_id, column, subject_id, result)] += 1
+            live = conn.execute(
+                sql.SQL(
+                    "select id from disclosure_checks where check_id = %s and {} = %s "
+                    "and superseded_at is null"
+                ).format(sql.Identifier(column)),
+                (check.id, subject_id),
+            ).fetchone()
+            if live is not None:
+                findings.on_result(conn, live[0])
         outcomes[result.outcome] += 1
     # A subject no longer in scope (a meeting moved out of the season, a results
     # filing replaced by the one vote results link to) would otherwise stay live

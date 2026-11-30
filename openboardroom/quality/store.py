@@ -13,6 +13,7 @@ from typing import Literal
 import psycopg
 from psycopg import sql
 
+from openboardroom.quality import findings
 from openboardroom.quality.checks import Check, CheckResult
 
 SubjectColumn = Literal["meeting_id", "ballot_item_id", "filing_id"]
@@ -216,12 +217,15 @@ def decide(
         raise QualityError(
             f"check result {check_row_id} is unclear: dismiss it, or fix the data and re-run"
         )
-    review = conn.execute(
-        "insert into disclosure_check_reviews (disclosure_check_id, decision, reviewer, reason) "
-        "values (%s, %s, %s, %s) returning id",
-        (check_row_id, decision, reviewer, reason.strip()),
-    ).fetchone()
-    assert review is not None
+    with conn.transaction():
+        review = conn.execute(
+            "insert into disclosure_check_reviews (disclosure_check_id, decision, reviewer, "
+            "reason) values (%s, %s, %s, %s) returning id",
+            (check_row_id, decision, reviewer, reason.strip()),
+        ).fetchone()
+        assert review is not None
+        # Keep the public finding's status in step (part C; ADR-0004).
+        findings.on_decision(conn, check_row_id, decision, reviewer, reason.strip())
     return review[0]
 
 
