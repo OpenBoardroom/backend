@@ -1,0 +1,79 @@
+"""Checks on a voting-procedures read: every quote found, every item once (BR-45).
+
+The proxy and the model's output are untrusted. Any problem sends the read to
+review and nothing from it is written.
+"""
+
+import re
+from typing import Any, cast
+
+from openboardroom.extract.checks import date_in_quote, iso_date, quote_problem
+from openboardroom.extract.spec import validate_procedures
+
+PARTS = ("abstentions", "broker_non_votes", "withheld")
+# A Rule 14a-8 deadline is about inclusion in the proxy materials.
+_RULE_14A8 = re.compile(r"(?i)14a-8|proxy\s+statement|proxy\s+materials")
+_OTHER_DEADLINE = re.compile(r"(?i)14a-19|advance\s+notice")
+
+
+def _key(entry: dict[str, Any]) -> str:
+    return f"{entry['number']}{entry['part']}"
+
+
+def _item_problems(read: dict[str, Any], text: str, items: list[dict[str, object]]) -> list[str]:
+    sent = [str(item["number"]) for item in items]
+    found: list[str] = []
+    seen: set[str] = set()
+    for entry in read["items"]:
+        key = _key(entry)
+        if key not in sent:
+            found.append(f"item {key} isn't one we sent")
+            continue
+        if key in seen:
+            found.append(f"item {key} appears twice")
+            continue
+        seen.add(key)
+        for part in PARTS:
+            treatment = entry[part]
+            if treatment is None or treatment["effect"] == "not_stated":
+                continue
+            if quote_problem(f"{part} quote", treatment["quote"], text):
+                found.append(f"item {key}: {part} quote not found")
+    found += [f"item {key} is missing" for key in sent if key not in seen]
+    return found
+
+
+def _deadline_problems(read: dict[str, Any], text: str) -> list[str]:
+    deadline = read["proposal_deadline"]
+    if deadline is None:
+        return []
+    quote = deadline["quote"]
+    if quote_problem("proposal_deadline quote", quote, text):
+        return ["proposal_deadline quote not found"]
+    found: list[str] = []
+    day = iso_date(deadline["date"])
+    if day is None or not date_in_quote(day, quote):
+        found.append(f"proposal_deadline quote doesn't state {deadline['date']}")
+    if not _RULE_14A8.search(quote) or _OTHER_DEADLINE.search(quote):
+        found.append("proposal_deadline quote is not the Rule 14a-8 deadline")
+    return found
+
+
+def problems(output: object, text: str, items: list[dict[str, object]]) -> list[str]:
+    """Everything that stops a voting-procedures read from being stored.
+
+    Args:
+        output: Parsed JSON from the model.
+        text: The proxy's plain text.
+        items: The items sent, each with ``number`` as stored (part included).
+
+    Returns:
+        Schema errors; or per item, a quote not found, a missing, repeated or
+        unknown item; and a deadline quote that fails, doesn't state its date,
+        or isn't the Rule 14a-8 deadline. Empty when the read may be stored.
+    """
+    errors = validate_procedures(output)
+    if errors:
+        return errors
+    read = cast(dict[str, Any], output)
+    return _item_problems(read, text, items) + _deadline_problems(read, text)
