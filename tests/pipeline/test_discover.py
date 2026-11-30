@@ -836,3 +836,30 @@ def test_discover_records_coverage(conn: psycopg.Connection, tmp_path: Path) -> 
     assert poll(date(2026, 12, 10), date(2026, 12, 31)) == ("2026-12-10", "2026-12-31")
     # An earlier run that doesn't touch it doesn't change it.
     assert poll(date(2026, 1, 1), date(2026, 3, 1)) == ("2026-12-10", "2026-12-31")
+
+
+def test_10q_found_for_a_meeting_stored_after_the_season_run(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review: the season is discovered before its proxies are extracted.
+    # A later short run must go back for the meeting's 10-Qs and only then
+    # vouch for them.
+    sync_companies(conn, apple_only(tmp_path, "2026-01-01,"))
+    extra = [("10-Q", "2026-05-01", "0000320193-26-000301")]
+
+    def poll(start: date, end: date) -> None:
+        edgar = FakeEdgar({"CIK0000320193.json": _with_filings(extra)})
+        with edgar.client() as client:
+            discover(conn, client, start, end, today=date(2026, 11, 30))
+
+    poll(*SEASON)
+    seed_filing(conn, "0000320193-26-000001", stage="published", meeting_date=date(2026, 2, 24))
+    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    assert conn.execute("select frequency_searched_through from meetings").fetchall() == [(None,)]
+
+    poll(date(2026, 11, 29), date(2026, 11, 30))
+
+    assert ("2026-05-01", "10-Q", "0000320193-26-000301", "0000320193") in stored(conn)
+    assert conn.execute("select frequency_searched_through::text from meetings").fetchall() == [
+        ("2026-11-30",)
+    ]

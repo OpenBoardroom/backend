@@ -17,7 +17,7 @@ Rules:
 - Every quote except for `not_stated` must be copied word for word from the passages. It should be one sentence, or the shortest span that states the treatment. A general sentence that covers all items ("Broker non-votes will not affect the outcome of any item") is the right quote for each item it covers.
 - Give `withheld` as `null` unless the item is a director election. For a director election, give its effect if the proxy offers a "withhold" choice, otherwise `not_applicable` with the sentence that lists the choices.
 - Don't infer treatment from law or common practice. Record only what the passages state.
-- `proposal_deadline` is the date by which a shareholder proposal must be received **to be included in the company's proxy statement under Rule 14a-8**, for the next meeting. Its quote must contain that date. Don't use the advance-notice bylaw deadline or the Rule 14a-19 universal-proxy deadline. If the passages don't state a Rule 14a-8 deadline, give `null`.
+- `proposal_deadline` is the date by which a shareholder proposal must be received **to be included in the company's proxy statement under Rule 14a-8**, for the next meeting. Its quote must contain that date **and** the words that tie it to Rule 14a-8 or to inclusion in the proxy statement or proxy materials. If the date is in a sentence of its own, quote from the earlier sentence that says so through the date. Don't use the advance-notice bylaw deadline or the Rule 14a-19 universal-proxy deadline. If the passages don't state a Rule 14a-8 deadline, give `null`.
 - Dates are `YYYY-MM-DD`.
 
 Record facts only, with no characterization of the company or its disclosure.

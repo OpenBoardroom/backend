@@ -684,6 +684,7 @@ CREATE TABLE public.meetings (
     date_quote text,
     proposal_deadline date,
     proposal_deadline_quote text,
+    frequency_searched_through date,
     CONSTRAINT meetings_format_check CHECK ((format = ANY (ARRAY['virtual'::text, 'in_person'::text, 'hybrid'::text]))),
     CONSTRAINT meetings_kind_check CHECK ((kind = ANY (ARRAY['annual'::text, 'special'::text]))),
     CONSTRAINT meetings_proposal_deadline_check CHECK (((proposal_deadline IS NULL) = (proposal_deadline_quote IS NULL))),
@@ -1964,4 +1965,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261130000001'),
     ('20261130000002'),
     ('20261130000003'),
-    ('20261130000004');
+    ('20261130000004'),
+    ('20261130000005');

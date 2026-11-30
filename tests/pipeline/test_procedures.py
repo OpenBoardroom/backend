@@ -231,3 +231,28 @@ def test_cli_prints_counts(
     assert "x: bad" in out.err
     assert main(["procedures", "--submit", "--limit", "5"]) == 1
     assert seen[-1] == ("submit", 5, None)
+
+
+def test_deadline_only_problem_keeps_the_items(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Final review: a date stated in its own sentence fails the deadline check;
+    # the verified items are still stored and the deadline stays unknown.
+    _setup(conn, tmp_path)
+    read = _read()
+    read["proposal_deadline"] = {
+        "date": "2026-12-25",
+        "quote": "no later than Friday, December 25, 2026.",
+    }
+
+    result = run(
+        conn, mock_client(Recorder(stream_response(_message(read)))), SETTINGS, tmp_path,
+        mode="direct",
+    )  # fmt: skip
+
+    assert result == ProceduresResult(read=1)
+    assert len(_stored(conn)) == 2
+    assert _stage_and_deadline(conn) == ("published", None)
+    failed = conn.execute(
+        "select c.detail from check_results c join extraction_runs r "
+        "on r.id = c.extraction_run_id where r.kind = 'procedures' and not c.passed"
+    ).fetchall()
+    assert failed == [("proposal_deadline quote is not the Rule 14a-8 deadline",)]

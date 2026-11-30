@@ -128,6 +128,7 @@ def _frequency_meeting(conn: psycopg.Connection, *, covered: bool = True) -> sco
     conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
     if covered:
         _covered(conn, date(2026, 11, 30))
+        conn.execute("update meetings set frequency_searched_through = '2026-11-30'")
     return meeting
 
 
@@ -138,6 +139,7 @@ def test_frequency_decision_disclosed(conn: psycopg.Connection, tmp_path: Path) 
     )
     conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
     _covered(conn, date(2026, 11, 30))
+    conn.execute("update meetings set frequency_searched_through = '2026-11-30'")
     add_8k(conn, "0001140361-26-006577", "2026-02-25")
     ctx = _ctx(tmp_path)
     text = ctx.text_dir / "0001140361-26-006577.txt"
@@ -303,10 +305,11 @@ def test_plurality_election_parts(conn: psycopg.Connection, tmp_path: Path) -> N
         "misses",
         "No treatment of withheld votes stated for item 1 (Election of Directors)",
     )
+    # A majority election needs abstentions, which this read left unanswered.
     majority = replace(election, vote_base="votes_cast")
     assert _eval(conn, "vote_counting_stated", majority, ctx) == (
-        "misses",
-        "No treatment of abstentions stated for item 1 (Election of Directors)",
+        "unclear",
+        "The voting-procedures read for item 1 doesn't cover abstentions",
     )
 
 
@@ -570,3 +573,56 @@ def test_each_check_has_a_phase() -> None:
         "vote_required_stated", "vote_counting_stated", "vote_standard_plain", "proxy_searchable",
     }  # fmt: skip
     assert all(c.phase in ("proxy", "results") for c in CHECKS)
+
+
+def test_frequency_unclear_until_periodic_reports_searched(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review: company coverage from a run made before the meeting was
+    # stored didn't look for its 10-Qs; only a search for the meeting counts.
+    meeting = _frequency_meeting(conn)
+    ctx = _ctx(tmp_path)
+    conn.execute("update meetings set frequency_searched_through = null")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "unclear",
+        "Discovery hasn't searched for this meeting's 10-Qs and 10-Ks through 2026-07-24",
+    )
+    conn.execute("update meetings set frequency_searched_through = '2026-07-23'")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "unclear"
+    conn.execute("update meetings set frequency_searched_through = '2026-07-24'")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "misses"
+
+
+def test_frequency_ignores_a_deadline_too_early_to_use(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review: a deadline less 60 days before the meeting can't be right;
+    # the window falls back to 150 days instead of shrinking to one day.
+    meeting = _frequency_meeting(conn)
+    conn.execute(
+        "update meetings set proposal_deadline = '2026-03-01', "
+        "proposal_deadline_quote = 'by March 1, 2026 for inclusion in our proxy statement'"
+    )
+    add_8k(conn, "0001140361-26-006577", "2026-02-27")
+    ctx = _ctx(tmp_path)
+    (ctx.text_dir / "0001140361-26-006577.txt").write_text(DECISION, encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "meets"
+    (ctx.text_dir / "0001140361-26-006577.txt").write_text("Nothing.\n", encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[1].endswith(
+        "2026-02-24..2026-07-24, 150 days; the stored proposal deadline less 60 days falls "
+        "before the meeting)"
+    )
+
+
+def test_plurality_withheld_null_is_unclear(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Final review: a read that gave no withheld answer for an election that
+    # needs one is our gap, not the company's.
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [election, _] = _items(conn)
+    election = replace(election, vote_base="plurality", category="director_election")
+    _procedures(conn, election, None, "no_effect", None)
+    assert _eval(conn, "vote_counting_stated", election, ctx) == (
+        "unclear",
+        "The voting-procedures read for item 1 doesn't cover withheld votes",
+    )

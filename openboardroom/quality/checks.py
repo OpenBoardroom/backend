@@ -203,9 +203,13 @@ FREQUENCY_WAITING = "The limit, {limit}, hasn't passed"
 FREQUENCY_UNCOVERED = "Discovery has searched this company only for {start}..{end}"
 FREQUENCY_UNSEARCHED = "Discovery has no record of searching this company"
 FREQUENCY_UNREAD = "A filing before the limit isn't in the text cache"
+FREQUENCY_UNSEARCHED_PERIODIC = (
+    "Discovery hasn't searched for this meeting's 10-Qs and 10-Ks through {limit}"
+)
 FREQUENCY_NO_VOTE = "No say-on-pay frequency vote at this meeting"
 _LIMIT_DEADLINE = ", the earlier of 150 days and 60 days before the proposal deadline"
 _LIMIT_DAYS = ", 150 days; no proposal deadline stored"
+_LIMIT_EARLY = ", 150 days; the stored proposal deadline less 60 days falls before the meeting"
 FREQUENCY_FORMS = ("8-K", "8-K/A", "10-Q", "10-K", "DEF 14A")
 PROPOSAL_DEADLINE_DAYS = 60
 
@@ -219,7 +223,11 @@ def _frequency_limit(conn: psycopg.Connection, meeting: Meeting) -> tuple[date, 
     if row is None or row[0] is None:
         return limit, _LIMIT_DAYS
     by_deadline = row[0] - timedelta(PROPOSAL_DEADLINE_DAYS)
-    return max(meeting.meeting_date, min(limit, by_deadline)), _LIMIT_DEADLINE
+    if by_deadline <= meeting.meeting_date:
+        # Can't be this meeting's next-year deadline; a one-day window would
+        # make a false miss (final review).
+        return limit, _LIMIT_EARLY
+    return min(limit, by_deadline), _LIMIT_DEADLINE
 
 
 def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
@@ -257,6 +265,12 @@ def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) ->
     if covered[0] > meeting.meeting_date or covered[1] < limit:
         evidence = FREQUENCY_UNCOVERED.format(start=covered[0], end=covered[1])
         return CheckResult("unclear", evidence, None)
+    searched = conn.execute(
+        "select frequency_searched_through from meetings where id = %s", (meeting.meeting_id,)
+    ).fetchone()
+    if searched is None or searched[0] is None or searched[0] < limit:
+        evidence = FREQUENCY_UNSEARCHED_PERIODIC.format(limit=limit)
+        return CheckResult("unclear", evidence, None)
     if unread:
         return CheckResult("unclear", FREQUENCY_UNREAD, None)
     read = ", ".join(accession for accession, _, _ in filings) or "no filings"
@@ -284,6 +298,7 @@ def _vote_required(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> C
 COUNTING_MISSING = "No treatment of {parts} stated for item {number} ({title})"
 COUNTING_MEETS = "Treatment of {parts} stated for item {number}"
 COUNTING_UNREAD = "No voting-procedures read for item {number}"
+COUNTING_UNCOVERED = "The voting-procedures read for item {number} doesn't cover {parts}"
 _PART_NAMES = {
     "abstentions": "abstentions",
     "broker_non_votes": "broker non-votes",
@@ -321,7 +336,15 @@ def _vote_counting(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> C
         zip(("abstentions", "broker_non_votes", "withheld"), row, strict=True)
     )
     parts = _counting_parts(item)
-    missing = [p for p in parts if effects[p] in (None, "not_stated")]
+    # Null: the read gave no answer for a part that applies (it judged the item
+    # differently). That's our gap, not a statement missing from the proxy.
+    unanswered = [p for p in parts if effects[p] is None]
+    if unanswered:
+        evidence = COUNTING_UNCOVERED.format(
+            number=item.number, parts=_joined([_PART_NAMES[p] for p in unanswered])
+        )
+        return CheckResult("unclear", evidence, item.source_url)
+    missing = [p for p in parts if effects[p] == "not_stated"]
     if missing:
         evidence = COUNTING_MISSING.format(
             parts=_joined([_PART_NAMES[p] for p in missing]), number=item.number,
@@ -458,7 +481,8 @@ CHECKS: tuple[Check, ...] = (
           "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days "
           "and no later than 60 days before the Rule 14a-8 proposal deadline",
           _frequency, (FREQUENCY_MISSING, FREQUENCY_NO_VOTE, FREQUENCY_UNREAD, FREQUENCY_FOUND,
-                       FREQUENCY_WAITING, FREQUENCY_UNCOVERED, FREQUENCY_UNSEARCHED)),
+                       FREQUENCY_WAITING, FREQUENCY_UNCOVERED, FREQUENCY_UNSEARCHED,
+                       FREQUENCY_UNSEARCHED_PERIODIC)),
     Check("vote_required_stated", "required", "item",
           "Schedule 14A Item 21(a): the vote required, except for auditor approval",
           _vote_required, (REQUIRED_MISSING, "Vote standard stated for item {number}",
@@ -467,7 +491,7 @@ CHECKS: tuple[Check, ...] = (
     Check("vote_counting_stated", "required", "item",
           "Schedule 14A Item 21(b): how votes are counted, including abstentions, broker "
           "non-votes and, for elections, withheld votes",
-          _vote_counting, (COUNTING_MISSING, COUNTING_MEETS, COUNTING_UNREAD,
+          _vote_counting, (COUNTING_MISSING, COUNTING_MEETS, COUNTING_UNREAD, COUNTING_UNCOVERED,
                            "Item {number} was withdrawn"), phase="proxy"),
     Check("results_machine_readable", "practice", "filing", "Vote counts are readable text",
           _machine_readable, ("Vote counts read from the text of {accession}",

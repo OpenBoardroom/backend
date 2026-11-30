@@ -111,3 +111,21 @@ def test_request_params_shape() -> None:
     assert schema["additionalProperties"] is False
     content = params["messages"][0]["content"]  # type: ignore[index]
     assert "Advisory Vote on Executive Compensation" in content and "passages here" in content
+
+
+ROUTINE = (
+    "All of the matters scheduled to be voted on at the Annual Meeting are “non-routine,” except "
+    "for the proposal to ratify the appointment of Ernst & Young LLP as Alphabet’s independent "
+    "registered public accounting firm for the fiscal year ending December 31, 2026."
+)
+
+
+def test_broker_not_applicable_must_say_brokers_may_vote() -> None:
+    # Final review: a found quote isn't enough; it must be about brokers voting.
+    read = good()
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", BROKER)
+    assert "item 2: broker_non_votes not_applicable quote doesn't say brokers may vote" in (
+        problems(read, PROXY, ITEMS)
+    )
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", ROUTINE)
+    assert problems(read, PROXY, ITEMS) == []

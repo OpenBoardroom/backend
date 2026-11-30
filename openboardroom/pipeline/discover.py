@@ -210,21 +210,39 @@ def _is_kept(row: Row) -> bool:
     return is_results_form(row.form) and RESULTS_ITEM in items
 
 
-def _frequency_meetings(conn: psycopg.Connection, company_id: int) -> list[date]:
-    """Dates of the company's stored meetings with a say-on-pay frequency vote."""
+@dataclass(frozen=True)
+class _FrequencyMeeting:
+    meeting_id: int
+    meeting_date: date
+    searched_through: date | None
+
+
+def _frequency_meetings(conn: psycopg.Connection, company_id: int) -> list[_FrequencyMeeting]:
+    """The company's stored meetings with a say-on-pay frequency vote."""
     rows = conn.execute(
-        "select distinct m.meeting_date from meetings m join filings f on f.id = m.proxy_filing_id "
+        "select distinct m.id, m.meeting_date, m.frequency_searched_through from meetings m "
+        "join filings f on f.id = m.proxy_filing_id "
         "join ballot_items bi on bi.meeting_id = m.id where f.company_id = %s "
         "and bi.category = 'say_on_pay_frequency' and bi.status <> 'withdrawn' "
         "and m.meeting_date is not null",
         (company_id,),
     ).fetchall()
-    return [d for (d,) in rows]
+    return [_FrequencyMeeting(*row) for row in rows]
 
 
-def _after_frequency_vote(row: Row, meetings: list[date]) -> bool:
+def _fetch_from(start: date, meetings: list[_FrequencyMeeting]) -> date:
+    """How far back to read submissions: to the earliest meeting whose 10-Q search is unfinished."""
+    unfinished = [
+        m.meeting_date
+        for m in meetings
+        if m.searched_through is None or m.searched_through < m.meeting_date + FREQUENCY_WINDOW
+    ]
+    return min([start, *unfinished])
+
+
+def _after_frequency_vote(row: Row, meetings: list[_FrequencyMeeting]) -> bool:
     return row.form in PERIODIC_FORMS and any(
-        day <= row.filed <= day + FREQUENCY_WINDOW for day in meetings
+        m.meeting_date <= row.filed <= m.meeting_date + FREQUENCY_WINDOW for m in meetings
     )
 
 
@@ -328,11 +346,26 @@ def discover(
         read: list[tuple[CikRange, Row]] = []
         frequency_meetings = _frequency_meetings(conn, company.company_id)
         polled = [c for c in company.ciks if _overlaps(c, start, end)]
+        fetch_from = _fetch_from(start, frequency_meetings)
         for cik_range in polled:
-            submissions = _submissions(client, cik_range.cik, start)
+            submissions = _submissions(client, cik_range.cik, fetch_from)
             read += [(cik_range, row) for row in submissions]
             fill_item_tags(conn, submissions)
             for row in submissions:
+                # A frequency meeting's 10-Qs and 10-Ks are kept whatever the
+                # window, so a meeting stored after the season was discovered
+                # still gets them on the next run (final review).
+                periodic = (
+                    _after_frequency_vote(row, frequency_meetings)
+                    and row.filed <= run_day
+                    and _within(row.filed, cik_range.valid_from, cik_range.valid_to)
+                )
+                if periodic:
+                    if insert_filing(conn, company.company_id, cik_range.cik, row) is None:
+                        existing += 1
+                    else:
+                        new += 1
+                    continue
                 if not _within(row.filed, start, end):
                     continue
                 if row.form == SUCCESSOR_FORM:
@@ -348,10 +381,9 @@ def discover(
                         )
                     )
                     continue
-                kept = (
-                    _is_kept(row)
-                    and any(_could_cover_meeting(row.filed, m) for m in company.memberships)
-                ) or _after_frequency_vote(row, frequency_meetings)
+                kept = _is_kept(row) and any(
+                    _could_cover_meeting(row.filed, m) for m in company.memberships
+                )
                 if not (kept and _within(row.filed, cik_range.valid_from, cik_range.valid_to)):
                     continue
                 filing_id = insert_filing(conn, company.company_id, cik_range.cik, row)
@@ -370,6 +402,13 @@ def discover(
         )  # fmt: skip
         if polled and start <= min(end, run_day):
             _record_coverage(conn, company.company_id, start, min(end, run_day))
+        if polled:
+            for meeting in frequency_meetings:
+                conn.execute(
+                    "update meetings set frequency_searched_through = "
+                    "greatest(frequency_searched_through, %s) where id = %s",
+                    (run_day, meeting.meeting_id),
+                )
         new += len(gaps.collected)
         for kind, count in gaps.notes.items():
             notes[kind] = notes.get(kind, 0) + count

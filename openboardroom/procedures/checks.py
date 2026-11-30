@@ -14,6 +14,11 @@ PARTS = ("abstentions", "broker_non_votes", "withheld")
 # A Rule 14a-8 deadline is about inclusion in the proxy materials.
 _RULE_14A8 = re.compile(r"(?i)14a-8|proxy\s+statement|proxy\s+materials")
 _OTHER_DEADLINE = re.compile(r"(?i)14a-19|advance\s+notice")
+# A broker non-vote can't occur only where brokers may vote: the quote must say so.
+_BROKERS_MAY_VOTE = re.compile(
+    r"(?i)routine|discretion|may\s+vote|permitted\s+to\s+vote|authority\s+to\s+vote"
+    r"|entitled\s+to\s+vote"
+)
 
 
 def _key(entry: dict[str, Any]) -> str:
@@ -39,6 +44,15 @@ def _item_problems(read: dict[str, Any], text: str, items: list[dict[str, object
                 continue
             if quote_problem(f"{part} quote", treatment["quote"], text):
                 found.append(f"item {key}: {part} quote not found")
+            elif (
+                part == "broker_non_votes"
+                and treatment["effect"] == "not_applicable"
+                and not _BROKERS_MAY_VOTE.search(treatment["quote"])
+            ):
+                found.append(
+                    f"item {key}: broker_non_votes not_applicable quote "
+                    "doesn't say brokers may vote"
+                )
     found += [f"item {key} is missing" for key in sent if key not in seen]
     return found
 
@@ -57,6 +71,11 @@ def _deadline_problems(read: dict[str, Any], text: str) -> list[str]:
     if not _RULE_14A8.search(quote) or _OTHER_DEADLINE.search(quote):
         found.append("proposal_deadline quote is not the Rule 14a-8 deadline")
     return found
+
+
+def deadline_only(found: list[str]) -> bool:
+    """Whether every problem is with the proposal deadline, so the items can still be stored."""
+    return bool(found) and all(problem.startswith("proposal_deadline") for problem in found)
 
 
 def problems(output: object, text: str, items: list[dict[str, object]]) -> list[str]:

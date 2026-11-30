@@ -5,7 +5,9 @@ non-votes and withheld votes are counted (Schedule 14A Item 21(b)), and for the
 meeting the Rule 14a-8 proposal deadline the proxy states (Form 8-K Item
 5.07(d)'s 60-day limit). Every recorded effect carries a quote verified against
 the proxy. A read with any problem is kept with its failing checks and writes
-nothing; the proxy's stage never changes, so a published proxy stays published.
+nothing, except that a read whose only problem is the deadline keeps its items
+and leaves the deadline unknown. The proxy's stage never changes, so a
+published proxy stays published.
 The direct, submit and collect loop is shared (``llm_stage``).
 """
 
@@ -31,7 +33,7 @@ from openboardroom.extract.llm import LlmSettings, procedures_request_params
 from openboardroom.extract.spec import PROCEDURES_PROMPT_VERSION
 from openboardroom.pipeline import llm_stage
 from openboardroom.pipeline.llm_stage import Mode, Tally
-from openboardroom.procedures.checks import PARTS, problems
+from openboardroom.procedures.checks import PARTS, deadline_only, problems
 from openboardroom.procedures.passages import select_passages
 
 
@@ -174,6 +176,14 @@ def _apply(
     tally: Tally,
 ) -> None:
     found = problems(output, text, items)
+    if deadline_only(found):
+        # Every item verified; only the deadline failed (often a date stated in a
+        # sentence of its own). Store the items; the deadline stays unknown, so
+        # the frequency check falls back to 150 days (final review).
+        store.insert_check_results(conn, run_id, _checks(found))
+        _write(conn, proxy, items, {**output, "proposal_deadline": None}, run_id)
+        tally.add("read", proxy.accession)
+        return
     if found:
         store.insert_check_results(conn, run_id, _checks(found))
         tally.add("in_review", proxy.accession, "; ".join(found))
