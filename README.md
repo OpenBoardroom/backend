@@ -212,6 +212,44 @@ A note states what was found and where (`Item 5.07 heading in the document; EDGA
 
 For a results filing neither path finds, add it by hand: `uv run obr discover --filing ACCESSION --company TICKER`. The accession must be in that company's EDGAR submissions and be an 8-K or 8-K/A; it is stored at `discovered`, then fetched and reconciled like any other.
 
+### Vote-disclosure checks
+
+`obr quality` checks every covered company's vote disclosures against written criteria in two tiers, applied the same way to every company (spec `2026-11-30-vote-disclosure-checks-design.md`, part A of OpenBoardroom/architecture#35). It reads stored data only and makes no API calls. Nothing here is public yet: publishing the findings is part C, and outreach is part B.
+
+**Required disclosures** are what the rules require. Their citations must be checked against the rule text before anything is published:
+
+| Check | Basis |
+|---|---|
+| `results_timely` | Form 8-K Item 5.07: results within 4 business days of the meeting (weekends and federal holidays excluded) |
+| `results_filed` | Form 8-K Item 5.07: results are filed |
+| `frequency_decision_disclosed` | Item 5.07(d): the board's say-on-pay frequency decision within 150 days. Only 8-Ks and 8-K/As are read; a reviewer checks the 10-Q and 10-K |
+| `vote_required_stated` | Schedule 14A Item 21(a): the vote required, except for auditor approval |
+| `vote_counting_stated` | Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes included |
+
+**Filing practices** are what makes vote information simple to find, read and use, even where no rule requires it:
+
+| Check | Practice |
+|---|---|
+| `results_machine_readable` | Counts are readable text in the 8-K |
+| `vote_standard_plain` | The vote required names its base and threshold |
+| `proxy_searchable` | The proxy is text, not scanned images (at least 20 words per 10 KB of raw document) |
+| `results_tagged` | EDGAR's item tag includes 5.07 |
+| `results_standalone` | Results aren't inside an amendment to an unrelated filing |
+| `outcome_stated` | Each item's outcome is stated in words |
+
+**How results work:**
+- Every check records a result for every subject (meeting, item, results filing or proxy) in a season's held meetings, passes included. The four outcomes are `meets`, `misses`, `not_applicable` and `unclear`.
+- A person confirms or dismisses every `misses` and `unclear` with a reason, and only confirmed misses count.
+- Rerunning leaves unchanged results and their reviews alone. A changed result gets a new row, and the old one and its reviews are kept.
+- Evidence comes from fixed templates with only facts filled in, never a judgment.
+
+| Command | What it does |
+|---|---|
+| `uv run obr quality check [--season YYYY]` | Run every check over the season. Run `obr discover` first, so EDGAR item tags are stored |
+| `uv run obr quality review [--season YYYY] [--check ID]` | Walk the results waiting for review: confirm, dismiss, decide one check for a whole meeting, skip, or quit. Needs `OBR_REVIEWER`, and every decision needs a reason |
+| `uv run obr quality show TICKER [--season YYYY]` | Print a company's results and their review states |
+| `uv run obr quality report --season YYYY [--by-company]` | Counts per check: subjects, companies, meets, confirmed misses, not applicable, and awaiting review. There is no score or ranking. Companies with no held meeting are listed separately as not checked |
+
 ## License
 
 Code is licensed AGPL-3.0-only; see `LICENSE`. The license for generated content is set by ADR-0002 in [OpenBoardroom/architecture](https://github.com/OpenBoardroom/architecture).
