@@ -399,7 +399,7 @@ Two 2026 results filings had been missed because discovery trusted EDGAR's index
 | `outcome_stated` | IBM 8, KO 7, CRM 6, DIS 6, LOW 6, MRK 5, XOM 5, BA 5, MCD 5, BRK-B 4, AXP 4, TXN 3, LIN 1 |
 | `vote_counting_stated` | IBM 7, LIN 5, LOW 1 (likely extraction gaps; check the proxies) |
 | `vote_standard_plain` | DIS 1, UNH 1, T 1 |
-| `frequency_decision_disclosed` | BRK-B 1, QCOM 1. Neither company's 8-K mentions frequency. A 10-Q or 10-K may carry the decision **(verify)**, and the evidence names the filings read and says those weren't searched |
+| `frequency_decision_disclosed` | BRK-B 1, QCOM 1. Neither company's 8-K mentions frequency. Verified 2026-11-30 (#43): a decision already reported in a 10-Q, 10-K or proxy statement satisfies Item 5.07(d) (Form 8-K General Instruction B.3, Rule 12b-2). The evidence says those weren't searched, so check them before confirming |
 | `vote_required_stated` | DIS 1 (item 3, say on pay: the proxy states no threshold) |
 | `results_tagged` | CRM 1 (EDGAR item tag `5.02,9.01`) |
 | `results_standalone` | BNY 1 (results in an amendment to its 2025-12-11 8-K) |
