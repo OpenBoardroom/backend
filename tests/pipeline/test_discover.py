@@ -745,3 +745,19 @@ def test_cli_reports_a_refused_filing(
 
     assert main(["discover", "--filing", CRM_RESULTS, "--company", "NOPE"]) == 1
     assert "discover: NOPE isn't a covered company" in capsys.readouterr().err
+
+
+def test_discover_stores_the_item_tag(conn: psycopg.Connection, tmp_path: Path) -> None:
+    sync_companies(conn, apple_only(tmp_path, "2026-01-01,"))
+    run(conn, apple_edgar(), *SEASON)
+    tag = "select edgar_items from filings where accession = '0001140361-26-006577'"
+    assert conn.execute(tag).fetchone() == ("5.07,9.01",)
+
+    conn.execute("update filings set edgar_items = null where accession = '0001140361-26-006577'")
+    conn.execute("update filings set edgar_items = 'kept' where form = 'DEF 14A'")
+    run(conn, apple_edgar(), *SEASON)
+
+    assert conn.execute(tag).fetchone() == ("5.07,9.01",)
+    assert conn.execute("select edgar_items from filings where form = 'DEF 14A'").fetchone() == (
+        "kept",
+    )

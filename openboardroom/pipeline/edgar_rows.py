@@ -36,7 +36,9 @@ def is_results_form(form: str) -> bool:
 
 
 def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row) -> int | None:
-    """Store a filing at ``discovered``.
+    """Store a filing at ``discovered``, with EDGAR's item tag.
+
+    An already-stored filing gets its item tag filled in when it has none.
 
     Args:
         conn: Connection with write access.
@@ -50,10 +52,13 @@ def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row)
     inserted = conn.execute(
         """
         insert into filings
-            (accession, company_id, cik, form, filed_at, source_url, primary_document)
-        values (%s, %s, %s, %s, %s, %s, %s)
-        on conflict (accession) do nothing
-        returning id
+            (accession, company_id, cik, form, filed_at, source_url, primary_document,
+             edgar_items)
+        values (%s, %s, %s, %s, %s, %s, %s, %s)
+        -- A stored filing only gets its item tag filled in, if it has none (BR-35).
+        on conflict (accession) do update
+            set edgar_items = coalesce(filings.edgar_items, excluded.edgar_items)
+        returning id, xmax = 0
         """,
         (
             row.accession,
@@ -67,6 +72,8 @@ def insert_filing(conn: psycopg.Connection, company_id: int, cik: str, row: Row)
             # still a valid link to its source.
             document_url(cik, row.accession, row.primary_document or ""),
             row.primary_document,
+            row.items or None,
         ),
     ).fetchone()
-    return inserted[0] if inserted else None
+    # xmax = 0 only for a row this statement inserted.
+    return inserted[0] if inserted and inserted[1] else None
