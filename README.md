@@ -79,15 +79,16 @@ DATABASE_URL=postgres://OWNER:PASSWORD@HOST:5432/DBNAME dbmate --no-dump-schema 
 Run them in order:
 
 1. `uv run obr companies sync` loads `data/companies.csv` (companies and index memberships) and `data/company_ciks.csv` (the EDGAR filer CIKs each company has used).
-2. `uv run obr discover --since YYYY-MM-DD --until YYYY-MM-DD` finds new proxy statements (DEF 14A), proxy supplements (DEFA14A), and vote-result 8-Ks and 8-K/As (item 5.07) filed in that window, and records them at stage `discovered`. It also finds results EDGAR's item tag leaves out (see [Data-quality notes](#data-quality-notes)). A proxy is filed up to about six months before its meeting, so to cover a season, start the window about six months before the season's first meeting.
+2. `uv run obr discover --since YYYY-MM-DD --until YYYY-MM-DD` finds new proxy statements (DEF 14A), proxy supplements (DEFA14A), and vote-result 8-Ks and 8-K/As (item 5.07) filed in that window, and records them at stage `discovered`. It also finds results EDGAR's item tag leaves out (see [Data-quality notes](#data-quality-notes)). For a stored meeting with a say-on-pay frequency vote, it also collects the company's 10-Qs and 10-Ks filed within 150 days after the meeting, for `frequency_decision_disclosed`; no other stage reads them. It records in `discovery_coverage` the span of dates it has searched for each company (never past today). Overlapping runs join, and a run after a gap starts the span again. A proxy is filed up to about six months before its meeting, so to cover a season, start the window about six months before the season's first meeting.
 3. `uv run obr fetch` downloads each discovered filing's primary document into the cache, converts it to plain text, and advances it to `fetched`. It prints each failed filing as it goes and exits non-zero if any failed. If EDGAR refuses requests (HTTP 403 or 429) or can't be reached, it stops the whole run early and says why; the remaining filings stay `discovered`, so run it again later.
 
 4. `uv run obr extract` reads each fetched proxy statement with Claude, checks the result, and advances the filing to `checked`, `in_review`, or `out_of_scope` (see [Extract](#extract)).
 5. `uv run obr publish` makes the facts of every `checked` filing public and advances it to `published`. Texts become public only once a reviewer approves them (see [Review](#review)).
 6. `uv run obr supplements` reads each fetched proxy supplement (DEFA14A) for ballot changes with Claude (see [Supplements](#supplements)).
 7. `uv run obr reconcile` reads each fetched vote-result 8-K with Claude and matches its results to the stored ballot items (see [Reconcile](#reconcile)). Run `obr publish` afterwards to make reconciled results public.
+8. `uv run obr procedures` reads each published proxy's vote-counting passages with Claude (see [Procedures](#procedures)). Run it before `obr quality check`.
 
-All stages are safe to rerun: discovery skips filings it already has, fetch reuses cached documents, extract, supplements, and reconcile only take filings still at `fetched`, publish only takes filings at `checked` (and results of `reconciled` 8-Ks not yet public), and a change a supplement already recorded is never recorded twice.
+All stages are safe to rerun: discovery skips filings it already has, fetch reuses cached documents, extract, supplements, and reconcile only take filings still at `fetched`, publish only takes filings at `checked` (and results of `reconciled` 8-Ks not yet public), procedures only takes published proxies with no read at the current prompt version, and a change a supplement already recorded is never recorded twice.
 
 After a change to text conversion, run `uv run obr fetch --reconvert` to rebuild every cached text from its raw document (no downloads). Stages don't change; a filing whose cached document is missing or doesn't match its recorded hash is reported and left as it was.
 
@@ -135,6 +136,14 @@ Every change must carry a quote found word for word in the supplement and name a
 An automatic change to a published item writes a correction. While a change is pending, the published views flag the item (`has_pending_change`).
 
 Stages after a run: `checked` (its changes were recorded, or it changed nothing), `in_review` (a quote or item reference failed, or the model refused), `out_of_scope` (no linked meeting), or still `fetched` (the call failed or the text is missing; after 2 billed failures it needs a person).
+
+### Procedures
+
+`obr procedures` sends each published proxy's vote-counting passages, with its published, non-withdrawn items, to Claude (BR-45, spec `2026-11-30-check-refinements-design.md`). Code selects the passages: each paragraph that mentions abstentions, broker non-votes, withheld votes, the vote required, or the shareholder-proposal deadline, with one paragraph either side, capped at 8,000 words. For each item, the model records how abstentions, broker non-votes and withheld votes are counted: `counted_against`, `no_effect`, `not_counted`, `counted_for_quorum_only`, `not_applicable`, or `not_stated`. It also records the Rule 14a-8 proposal deadline for the next meeting.
+
+It takes the same modes as `supplements` (`--filing ACCESSION`, `--limit N`, `--submit`, `--collect`), costs money (about $0.02 a proxy batched, **estimate**), and takes the API key the same way.
+
+Every effect except `not_stated` needs a quote found word for word in the proxy, `not_applicable` included. Every item sent must appear once. The deadline's quote must state the date and be about inclusion in the proxy materials ("14a-8", "proxy statement" or "proxy materials"), not the advance-notice or Rule 14a-19 deadline. If anything fails, nothing is written. The run keeps its failing checks, and the items show as `unclear` in `obr quality review`. The proxy's stage never changes, even on a refusal, so a published proxy stays published. Results go to `item_vote_procedures` and `meetings.proposal_deadline`.
 
 ### Reconcile
 
@@ -222,9 +231,9 @@ For a results filing neither path finds, add it by hand: `uv run obr discover --
 |---|---|
 | `results_timely` | Form 8-K Item 5.07: results within 4 business days of the meeting (weekends and federal holidays excluded) |
 | `results_filed` | Form 8-K Item 5.07: results are filed |
-| `frequency_decision_disclosed` | Item 5.07(d): the board's say-on-pay frequency decision within 150 days. Only 8-Ks and 8-K/As are read. A decision already reported in a 10-Q, 10-K or proxy statement also satisfies the rule (Form 8-K General Instruction B.3), so a reviewer checks those before confirming |
+| `frequency_decision_disclosed` | Item 5.07(d): the board's say-on-pay frequency decision, by the earlier of 150 days after the meeting and 60 days before the Rule 14a-8 proposal deadline the proxy states (150 days when none is stored). 8-Ks, 8-K/As, 10-Qs, 10-Ks and proxies in that window are read, since a decision reported in any of them satisfies the rule (Form 8-K General Instruction B.3). `unclear` until the limit passes, while discovery's coverage of the company doesn't span the window, or while a filing in it has no text |
 | `vote_required_stated` | Schedule 14A Item 21(a): the vote required, except for auditor approval |
-| `vote_counting_stated` | Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes included |
+| `vote_counting_stated` | Schedule 14A Item 21(b): how votes are counted. Read from `obr procedures`. Abstentions and broker non-votes must be stated for every item, except in a plurality director election, where withheld votes and broker non-votes must be. On a routine matter, a quoted statement that brokers may vote counts. A miss names what's missing. `unclear` when the item has no procedures read |
 
 **Filing practices** are what makes vote information simple to find, read and use, even where no rule requires it:
 
