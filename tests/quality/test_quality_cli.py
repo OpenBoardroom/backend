@@ -191,3 +191,12 @@ def test_dispute_commands_refuse(
         main(["quality", "dispute", "open", "3", "--raised-by", "lawyer", "--summary", "x"])
     env.delenv("OBR_REVIEWER")
     assert main(["quality", "dispute", "close", "7", "--outcome", "upheld", "--reason", "r"]) == 1
+
+
+def test_public_text_is_flagged(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["quality", "dispute", "open", "--help"])
+    assert "shown publicly" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["quality", "dispute", "close", "--help"])
+    assert "shown publicly" in capsys.readouterr().out

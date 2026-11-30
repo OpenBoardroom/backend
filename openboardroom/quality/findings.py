@@ -115,8 +115,29 @@ def _event(
     )
 
 
+# The finding's result rows whose latest review is a confirmation: the evidence
+# a person checked, most recent first. A confirmation made during a dispute
+# counts too, though it adds no status event (final review).
+_CONFIRMED_ROWS = f"""
+    select dc.id from disclosure_findings f join disclosure_checks dc on {_SUBJECT}
+    join lateral (
+        select r.id, r.decision from disclosure_check_reviews r
+        where r.disclosure_check_id = dc.id order by r.id desc limit 1
+    ) latest on true
+    where f.id = %s and latest.decision = 'confirmed'
+    order by latest.id desc
+"""
+
+
+def _confirmed_rows(conn: psycopg.Connection, finding_id: int) -> list[int]:
+    return [r for (r,) in conn.execute(_CONFIRMED_ROWS, (finding_id,)).fetchall()]
+
+
 def _confirmed_row(conn: psycopg.Connection, finding_id: int) -> int | None:
     """The row of the finding's latest confirmation: the evidence a person checked."""
+    rows = _confirmed_rows(conn, finding_id)
+    if rows:
+        return rows[0]
     row = conn.execute(
         "select disclosure_check_id from disclosure_finding_events "
         "where finding_id = %s and status = 'verified' order by id desc limit 1",
@@ -143,7 +164,19 @@ def on_decision(
     """
     finding = finding_for(conn, check_row_id)
     if decision == "dismissed":
-        if finding is not None and status(conn, finding) != "withdrawn":
+        # Only dismissing evidence a person confirmed withdraws a public finding.
+        # Dismissing a replacement row nobody confirmed (a rewording, an unclear
+        # result) clears that row and leaves the finding as it was (final review).
+        was_confirmed = conn.execute(
+            "select 1 from disclosure_check_reviews where disclosure_check_id = %s "
+            "and decision = 'confirmed'",
+            (check_row_id,),
+        ).fetchone()
+        if (
+            finding is not None
+            and was_confirmed is not None
+            and status(conn, finding) in ("verified", "disputed")
+        ):
             _event(conn, finding, "withdrawn", check_row_id, reviewer, reason)
         return
     row = conn.execute(
@@ -265,12 +298,29 @@ def close_dispute(
     )
     confirmed = _confirmed_row(conn, finding_id)
     if outcome == "withdrawn":
-        conn.execute(
-            "insert into disclosure_check_reviews (disclosure_check_id, decision, reviewer, "
-            "reason) values (%s, 'dismissed', %s, %s)",
-            (confirmed, reviewer, reason.strip()),
-        )
+        # Every row a person confirmed is dismissed, so none stays counted as verified.
+        for row_id in _confirmed_rows(conn, finding_id) or [confirmed]:
+            conn.execute(
+                "insert into disclosure_check_reviews (disclosure_check_id, decision, "
+                "reviewer, reason) values (%s, 'dismissed', %s, %s)",
+                (row_id, reviewer, reason.strip()),
+            )
         _event(conn, finding_id, "withdrawn", confirmed, reviewer, reason.strip())
     elif status(conn, finding_id) == "disputed":
-        # Upheld: verified again, unless the company corrected it meanwhile.
-        _event(conn, finding_id, "verified", confirmed, reviewer, reason.strip())
+        # Upheld: back to the status before the dispute. A finding the company had
+        # already corrected stays resolved (final review); otherwise verified, on
+        # the evidence a person checked most recently.
+        before = conn.execute(
+            """
+            select status, disclosure_check_id from disclosure_finding_events
+            where finding_id = %s and id < (
+                select max(id) from disclosure_finding_events
+                where finding_id = %s and status = 'disputed')
+            order by id desc limit 1
+            """,
+            (finding_id, finding_id),
+        ).fetchone()
+        if before is not None and before[0] == "resolved":
+            _event(conn, finding_id, "resolved", before[1], reviewer, reason.strip())
+        else:
+            _event(conn, finding_id, "verified", confirmed, reviewer, reason.strip())

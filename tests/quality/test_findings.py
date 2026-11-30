@@ -219,3 +219,76 @@ def test_edges(conn: psycopg.Connection, tmp_path: Path) -> None:
     _run(conn, tmp_path)  # meets again while resolved: no new event
     close_dispute(conn, dispute, "upheld", "quinn", "Our finding was right at the time")
     assert _statuses(conn, finding) == ["verified", "disputed", "resolved"]
+
+
+# --- Final-review fixes -------------------------------------------------------------
+
+
+def test_upholding_a_dispute_on_a_resolved_finding_keeps_it_resolved(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _seed(conn, tmp_path)
+    row = _miss(conn)
+    decide(conn, row, "confirmed", "quinn", "none in the proxy")
+    finding = finding_for(conn, row)
+    assert finding is not None
+    conn.execute("update ballot_items set vote_standard_text = 'A majority of votes cast.'")
+    _run(conn, tmp_path)
+    assert status(conn, finding) == "resolved"
+
+    dispute = open_dispute(conn, finding, "company", "Please remove it; we fixed it", "quinn")
+    close_dispute(conn, dispute, "upheld", "quinn", "The finding was right at the time")
+
+    assert status(conn, finding) == "resolved"
+
+
+def test_dismissing_a_replacement_row_leaves_the_finding(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _seed(conn, tmp_path)
+    row = _miss(conn)
+    decide(conn, row, "confirmed", "quinn", "none in the proxy")
+    finding = finding_for(conn, row)
+    assert finding is not None
+    conn.execute("update ballot_items set title = 'Renamed Item'")
+    _run(conn, tmp_path)
+    replacement = next(p.id for p in pending(conn) if "Renamed Item" in p.evidence)
+
+    decide(conn, replacement, "dismissed", "quinn", "a rewording, not a new finding")
+
+    assert status(conn, finding) == "verified"
+
+
+def test_dismissing_the_confirmed_row_withdraws(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn, tmp_path)
+    row = _miss(conn)
+    decide(conn, row, "confirmed", "quinn", "none in the proxy")
+    decide(conn, row, "dismissed", "quinn", "found on page 90")
+    finding = finding_for(conn, row)
+    assert finding is not None and status(conn, finding) == "withdrawn"
+
+
+def test_a_confirmation_during_a_dispute_is_kept(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _seed(conn, tmp_path)
+    row = _miss(conn)
+    decide(conn, row, "confirmed", "quinn", "none in the proxy")
+    finding = finding_for(conn, row)
+    assert finding is not None
+    dispute = open_dispute(conn, finding, "company", "We disagree", "quinn")
+    conn.execute("update ballot_items set title = 'Renamed Item'")
+    _run(conn, tmp_path)
+    replacement = next(p.id for p in pending(conn) if "Renamed Item" in p.evidence)
+    decide(conn, replacement, "confirmed", "quinn", "still none")
+
+    close_dispute(conn, dispute, "upheld", "quinn", "Still missing")
+    latest = conn.execute(
+        "select disclosure_check_id from disclosure_finding_events where finding_id = %s "
+        "order by id desc limit 1",
+        (finding,),
+    ).fetchone()
+    assert latest == (replacement,)  # the evidence a person checked most recently
+
+    second = open_dispute(conn, finding, "company", "Again", "quinn")
+    close_dispute(conn, second, "withdrawn", "quinn", "Our check was wrong")
+    assert review_state(conn, replacement) == "dismissed"
+    assert review_state(conn, row) == "dismissed"

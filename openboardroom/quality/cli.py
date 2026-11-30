@@ -222,14 +222,23 @@ def register(subparsers: SubParsers) -> None:
     opened = disputes.add_parser("open", help="Open a dispute; the finding shows as disputed.")
     opened.add_argument("finding", type=int, help="the finding's id")
     opened.add_argument("--raised-by", required=True, choices=("company", "public", "reviewer"))
-    opened.add_argument("--summary", required=True, help="what the request says")
+    opened.add_argument(
+        "--summary",
+        required=True,
+        help="what the request says; shown publicly, so state it neutrally and leave out "
+        "personal details",
+    )
     opened.set_defaults(func=_guarded(_dispute_open))
     closed = disputes.add_parser(
         "close", help="Close a dispute: the finding is upheld or withdrawn."
     )
     closed.add_argument("dispute", type=int, help="the dispute's id")
     closed.add_argument("--outcome", required=True, choices=("upheld", "withdrawn"))
-    closed.add_argument("--reason", required=True, help="why; shown publicly")
+    closed.add_argument(
+        "--reason",
+        required=True,
+        help="why; shown publicly, so state it as a neutral fact about the filing",
+    )
     closed.set_defaults(func=_guarded(_dispute_close))
     report = add("report", "Print the season's counts per check.", _report)
     report.add_argument("--by-company", action="store_true", help="also per company, per check")

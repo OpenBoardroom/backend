@@ -266,6 +266,9 @@ Part C of #35 (spec `2026-11-30-vote-disclosure-findings-design.md`; ADR-0004). 
 **What changes a status:**
 - A confirmation stands until a person dismisses it, or a run finds the check passing.
 - A re-run that only changes the wording or data puts the new result back in review. The public evidence stays what a person confirmed.
+- Only dismissing evidence a person confirmed withdraws a finding. Dismissing a replacement result nobody confirmed, such as a rewording or an unclear result, clears that result and leaves the finding as it was.
+- Upholding a dispute returns the finding to its status before the dispute, so a finding the company already corrected stays resolved.
+- **Public text:** a dispute's summary, a dispute's close reason, and the reason for dismissing a confirmed finding are shown publicly, word for word. State them neutrally, as facts about the filing, and leave out personal details.
 - Every change is kept with its date.
 
 | Command | What it does |
