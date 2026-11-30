@@ -14,6 +14,12 @@ import psycopg
 
 from openboardroom.companies import covered_companies
 
+# A proxy whose meeting falls in another season isn't this season's (a fall
+# proxy for a December meeting belongs to that year, not the next).
+_NOT_ANOTHER_SEASON = """
+    and not exists (select 1 from meetings m where m.proxy_filing_id = f.id
+                    and (m.meeting_date < %(first)s or m.meeting_date >= %(after)s))
+"""
 # A results filing this soon after a meeting is taken as that meeting's (BR-34).
 LINK_DAYS = 30
 INDEX = "sp100"
@@ -224,7 +230,8 @@ def not_checked(conn: psycopg.Connection, season: int, today: date) -> list[tupl
 
     Returns:
         ``(ticker, reason)`` by ticker. The reason is "proxy out of scope",
-        "proxy not extracted", or "no proxy discovered".
+        "proxy not extracted", or "no proxy discovered" ("... yet" while the
+        season is still open).
     """
     first, after = _bounds(season)
     last = min(date(season, 12, 31), today)
@@ -236,17 +243,24 @@ def not_checked(conn: psycopg.Connection, season: int, today: date) -> list[tupl
         row = conn.execute(
             """
             select
-              exists (select 1 from filings where company_id = %(c)s and form = 'DEF 14A'
-                      and stage = 'out_of_scope' and filed_at >= %(from)s and filed_at < %(after)s),
-              exists (select 1 from filings where company_id = %(c)s and form = 'DEF 14A'
-                      and filed_at >= %(from)s and filed_at < %(after)s)
-            """,
-            {"c": company.company_id, "after": after, "from": date(season - 1, 7, 1)},
+              exists (select 1 from filings f where f.company_id = %(c)s and f.form = 'DEF 14A'
+                      and f.stage = 'out_of_scope' and f.filed_at >= %(from)s
+                      and f.filed_at < %(after)s {elsewhere}),
+              exists (select 1 from filings f where f.company_id = %(c)s and f.form = 'DEF 14A'
+                      and f.filed_at >= %(from)s and f.filed_at < %(after)s {elsewhere})
+            """.replace("{elsewhere}", _NOT_ANOTHER_SEASON),
+            {
+                "c": company.company_id,
+                "first": first,
+                "after": after,
+                "from": date(season - 1, 7, 1),
+            },  # fmt: skip
         ).fetchone()
         out_of_scope, proxy = row if row else (False, False)
         reason = (
             "proxy out of scope" if out_of_scope
             else "proxy not extracted" if proxy
+            else "no proxy discovered yet" if today <= date(season, 12, 31)
             else "no proxy discovered"
         )  # fmt: skip
         out.append((company.ticker, reason))

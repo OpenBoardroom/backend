@@ -102,7 +102,7 @@ def test_not_checked_reasons(conn: psycopg.Connection, tmp_path: Path) -> None:
     # LAT's meeting is upcoming: it is checked on its proxy, so it's not listed.
     assert scope.not_checked(conn, 2026, TODAY) == [
         ("NEX", "proxy not extracted"),
-        ("NOP", "no proxy discovered"),
+        ("NOP", "no proxy discovered yet"),  # 2026 is still open on TODAY
         ("OOS", "proxy out of scope"),
     ]
 
@@ -128,3 +128,21 @@ def test_upcoming_meetings_are_in_scope_for_proxy_checks(conn: psycopg.Connectio
     assert {i.meeting_id for i in scope.items(conn, 2026, TODAY, held_only=False)} == {
         held, upcoming,
     }  # fmt: skip
+
+
+def test_not_checked_in_a_season_still_open(conn: psycopg.Connection, tmp_path: Path) -> None:
+    path = tmp_path / "companies.csv"
+    path.write_text(
+        HEADER
+        + "0000000006,DEC,December Inc.,sp100,2026-01-01,,false\n"
+        + "0000000007,NOP,No Proxy Inc.,sp100,2026-01-01,,false\n"
+    )
+    sync_companies(conn, path)
+    # A proxy filed in the fall for a December 2026 meeting belongs to 2026, not 2027.
+    seed_filing(conn, "0000000006-26-000001", stage="published", filed_at="2026-10-20",
+                meeting_date=date(2026, 12, 10), cik="0000000006", ticker="DEC")  # fmt: skip
+
+    assert scope.not_checked(conn, 2027, TODAY) == [
+        ("DEC", "no proxy discovered yet"),
+        ("NOP", "no proxy discovered yet"),
+    ]
