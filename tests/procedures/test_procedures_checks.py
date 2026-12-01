@@ -169,3 +169,24 @@ def test_broker_not_applicable_wordings(quote: str, accepted: bool) -> None:
     read["items"][1]["broker_non_votes"] = _part("not_applicable", quote)
     found = problems(read, text, ITEMS)
     assert (found == []) is accepted, found
+
+
+@pytest.mark.parametrize(
+    ("row", "accepted"),
+    [
+        # Capital One and Goldman Sachs 2026: the "Broker non-votes" column says so.
+        ("3. | Ratification of selection of our independent registered public accounting firm | "
+         "FOR | This item will be approved if a majority of the votes cast | No effect | "
+         "Not Applicable", True),
+        ("Ratification of PwC | FOR, AGAINST or ABSTAIN | Treated as a vote AGAINST the proposal "
+         "| Yes | Not applicable", True),
+        ("Ratification of PwC | FOR, AGAINST or ABSTAIN | Not applicable | No effect on the "
+         "outcome", False),
+        ("Not applicable to this proposal because the vote is advisory only", False),
+    ],
+)  # fmt: skip
+def test_table_row_ending_not_applicable(row: str, accepted: bool) -> None:
+    read = good()
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", row)
+    found = problems(read, PROXY + "\n" + row + "\n", ITEMS)
+    assert (found == []) is accepted, found

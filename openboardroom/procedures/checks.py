@@ -39,8 +39,13 @@ def withheld_applies(item: dict[str, object]) -> bool:
     return item.get("vote_base") == "plurality" and item.get("category") == "director_election"
 
 
+# A rebuilt table row (``procedures.tables``) whose last cell, the broker
+# non-vote column, reads "not applicable" (Capital One, Goldman Sachs 2026).
+_ROW_NOT_APPLICABLE = re.compile(r"(?i)\s\|\s*(not\s+applicable|n/a)\.?\s*$")
+
+
 def _says_no_broker_non_votes(quote: str) -> bool:
-    if _NO_BROKER_NON_VOTES.search(quote):
+    if _NO_BROKER_NON_VOTES.search(quote) or _ROW_NOT_APPLICABLE.search(quote):
         return True
     return bool(_BROKERS_MAY_VOTE.search(quote)) and not _BROKERS_CANNOT.search(quote)
 
