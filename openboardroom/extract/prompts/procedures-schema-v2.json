@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items", "proposal_deadline"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "part", "abstentions", "broker_non_votes", "withheld"],
+        "properties": {
+          "number": {"type": "string"},
+          "part": {"type": "string"},
+          "abstentions": {"$ref": "#/$defs/treatment"},
+          "broker_non_votes": {"$ref": "#/$defs/treatment"},
+          "withheld": {"anyOf": [{"$ref": "#/$defs/treatment"}, {"type": "null"}]}
+        }
+      }
+    },
+    "proposal_deadline": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["date", "quote"],
+          "properties": {"date": {"type": "string"}, "quote": {"type": "string"}}
+        },
+        {"type": "null"}
+      ]
+    }
+  },
+  "$defs": {
+    "treatment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effect", "quote"],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "enum": ["counted_against", "no_effect", "not_counted", "counted_for_quorum_only",
+                   "not_applicable", "not_stated"]
+        },
+        "quote": {"type": "string"}
+      }
+    }
+  }
+}

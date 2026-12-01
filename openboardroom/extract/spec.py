@@ -24,7 +24,8 @@ SUPPLEMENT_PROMPT_VERSION = "2"
 # Reading 8-K Item 5.07 results (spec §6.5, update 2026-11-28); prompt and schema share it.
 RESULTS_PROMPT_VERSION = "1"
 # The voting-procedures read (BR-45): Item 21(b) treatment and the 14a-8 deadline.
-PROCEDURES_PROMPT_VERSION = "1"
+# v2: vote tables rebuilt from the HTML with merged cells repeated (batch run, 2026-11-30).
+PROCEDURES_PROMPT_VERSION = "2"
 
 _PROMPTS = files("openboardroom.extract") / "prompts"
 # A closing tag inside the untrusted filing text would end the data block early.
@@ -239,22 +240,24 @@ def _procedures_validator() -> Draft202012Validator:
     return Draft202012Validator(procedures_schema())
 
 
-def procedures_user_message(passages: str, items: list[dict[str, object]]) -> str:
+def procedures_user_message(passages: str, items: list[dict[str, object]], tables: str = "") -> str:
     r"""Build the user message for one voting-procedures read.
 
     Args:
         passages: The proxy's voting-procedure passages (``procedures.passages``).
         items: The meeting's items: number, title, category, and vote base.
+        tables: The proxy's vote tables (``procedures.tables.vote_tables``).
 
     Returns:
-        The items as JSON, then the passages inside ``<passages>`` tags, with
-        ``</passages`` escaped.
+        The items as JSON, then the passages inside ``<passages>`` tags and the
+        tables inside ``<tables>`` tags, with closing tags escaped.
     """
-    body = re.sub(r"</(passages)", r"<\\/\1", passages, flags=re.IGNORECASE)
+    body = re.sub(r"</(passages|tables)", r"<\\/\1", passages, flags=re.IGNORECASE)
+    rows = re.sub(r"</(passages|tables)", r"<\\/\1", tables, flags=re.IGNORECASE)
     return (
         "The meeting's items:\n"
         f"{json.dumps(items, indent=2, ensure_ascii=False)}\n\n"
-        f"<passages>\n{body}\n</passages>"
+        f"<passages>\n{body}\n</passages>\n\n<tables>\n{rows}\n</tables>"
     )
 
 

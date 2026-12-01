@@ -24,8 +24,9 @@ _BROKERS_CANNOT = re.compile(
     r"(?i)\bnot\s+(be\s+)?(permitted|authorized|able|entitled)\s+to\s+vote"
 )
 _NO_BROKER_NON_VOTES = re.compile(
-    r"(?i)\bno\s+broker\s+non-?votes|not\s+expect(ed)?\s+(to\s+be\s+any\s+)?broker\s+non-?votes"
-    r"|broker\s+non-?votes\s+(are|is)\s+not\s+expected"
+    r"(?i)\bno\s+broker\s+non[-\u2010\u2011]?votes"
+    r"|not\s+expect(ed)?\s+(to\s+be\s+any\s+)?broker\s+non[-\u2010\u2011]?votes"
+    r"|broker\s+non[-\u2010\u2011]?votes\s+(are|is)\s+not\s+expected"
 )
 
 

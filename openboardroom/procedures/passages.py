@@ -10,7 +10,7 @@ excerpt instead of the whole proxy.
 import re
 
 _COUNTING = re.compile(
-    r"(?i)broker\s+non-?votes?|\babstain|\babstention|\bwithh(old|eld)|"
+    r"(?i)broker\s+non[-\u2010\u2011]?votes?|\babstain|\babstention|\bwithh(old|eld)|"
     r"\bvotes?\s+required|required\s+vote|\beffect\s+of\b"
 )
 _PROPOSAL = re.compile(r"(?i)shareholder\s+proposals?|stockholder\s+proposals?|\bproposals?\b")

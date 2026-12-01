@@ -293,7 +293,7 @@ def supplement_request_params(
 
 
 def procedures_request_params(
-    settings: LlmSettings, passages: str, items: list[dict[str, object]]
+    settings: LlmSettings, passages: str, items: list[dict[str, object]], tables: str = ""
 ) -> dict[str, object]:
     """Build the Messages API parameters for one voting-procedures read (BR-45).
 
@@ -301,15 +301,17 @@ def procedures_request_params(
         settings: Model settings.
         passages: The proxy's voting-procedure passages.
         items: The meeting's items.
+        tables: The proxy's vote tables, rebuilt with merged cells repeated.
 
     Returns:
         Parameters shaped like ``request_params``, for direct and batch calls.
     """
+    content = procedures_user_message(passages, items, tables)
     return {
         "model": settings.model,
         "max_tokens": settings.max_tokens,
         "system": procedures_prompt(),
-        "messages": [{"role": "user", "content": procedures_user_message(passages, items)}],
+        "messages": [{"role": "user", "content": content}],
         "thinking": {"type": "adaptive"},
         "output_config": {
             "effort": settings.effort,

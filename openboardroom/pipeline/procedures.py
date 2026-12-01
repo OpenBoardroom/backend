@@ -13,7 +13,7 @@ The direct, submit and collect loop is shared (``llm_stage``).
 
 import argparse
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -35,6 +35,7 @@ from openboardroom.pipeline import llm_stage
 from openboardroom.pipeline.llm_stage import Mode, Tally
 from openboardroom.procedures.checks import PARTS, deadline_only, problems, withheld_applies
 from openboardroom.procedures.passages import select_passages
+from openboardroom.procedures.tables import vote_tables
 
 
 @dataclass(frozen=True)
@@ -111,9 +112,27 @@ def _items(conn: psycopg.Connection, proxy: Proxy) -> list[dict[str, object]]:
     ]
 
 
-def _params(settings: LlmSettings, text: str, items: list[dict[str, object]]) -> dict[str, object]:
-    sent = [{k: v for k, v in item.items() if k != "id"} for item in items]
-    return procedures_request_params(settings, select_passages(text), sent)
+@dataclass(frozen=True)
+class _Context:
+    """A proxy's items, and its vote tables rebuilt from the raw HTML ("" without one)."""
+
+    items: list[dict[str, object]]
+    tables: str
+
+
+def _tables(raw_dir: Path | None, accession: str) -> str:
+    path = raw_dir / f"{accession}.htm" if raw_dir is not None else None
+    return vote_tables(path.read_bytes()) if path is not None and path.is_file() else ""
+
+
+def _source(text: str, context: _Context) -> str:
+    """What quotes are checked against: the proxy's text and its rebuilt table rows."""
+    return f"{text}\n{context.tables}" if context.tables else text
+
+
+def _params(settings: LlmSettings, text: str, context: _Context) -> dict[str, object]:
+    sent = [{k: v for k, v in item.items() if k != "id"} for item in context.items]
+    return procedures_request_params(settings, select_passages(text), sent, context.tables)
 
 
 def _checks(found: list[str]) -> list[CheckResult]:
@@ -171,13 +190,14 @@ def _write(
 def _apply(
     conn: psycopg.Connection,
     proxy: Proxy,
-    items: list[dict[str, object]],
+    context: _Context,
     text: str,
     output: dict[str, Any],
     run_id: int,
     tally: Tally,
 ) -> None:
-    found = problems(output, text, items)
+    items = context.items
+    found = problems(output, _source(text, context), items)
     if deadline_only(found):
         # Every item verified; only the deadline failed (often a date stated in a
         # sentence of its own). Store the items; the deadline stays unknown, so
@@ -195,13 +215,20 @@ def _apply(
     tally.add("read", proxy.accession)
 
 
+def _spec(raw_dir: Path | None) -> llm_stage.StageSpec:
+    def prepare(conn: psycopg.Connection, proxy: Proxy) -> _Context:
+        return _Context(_items(conn, proxy), _tables(raw_dir, proxy.accession))
+
+    return replace(SPEC, prepare=prepare)
+
+
 SPEC = llm_stage.StageSpec(
     name="procedures",
     kind="procedures",
     prompt_version=PROCEDURES_PROMPT_VERSION,
     pending=pending,
     relink=_relink,
-    prepare=lambda conn, proxy: _items(conn, proxy),
+    prepare=lambda conn, proxy: _Context(_items(conn, proxy), ""),
     params=_params,
     apply=_apply,
     refuse_stage=None,
@@ -217,6 +244,7 @@ def run(
     mode: Mode,
     limit: int | None = None,
     accession: str | None = None,
+    raw_dir: Path | None = None,
 ) -> ProceduresResult:
     """Read published proxies' voting procedures.
 
@@ -229,18 +257,23 @@ def run(
             applies ended batches.
         limit: At most this many proxies with text (direct and submit).
         accession: Only this proxy (direct).
+        raw_dir: Directory of ``{accession}.htm`` raw filings, for the vote
+            tables; without it, none are sent.
 
     Returns:
         Counts and failure messages.
     """
     tally = llm_stage.run(
-        conn, client, settings, text_dir, SPEC, mode=mode, limit=limit, accession=accession
-    )
+        conn, client, settings, text_dir, _spec(raw_dir), mode=mode, limit=limit,
+        accession=accession,
+    )  # fmt: skip
     names = ("read", "in_review", "failed", "submitted", "waiting")
     return ProceduresResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
 
 
-def recheck(conn: psycopg.Connection, text_dir: Path) -> ProceduresResult:
+def recheck(
+    conn: psycopg.Connection, text_dir: Path, raw_dir: Path | None = None
+) -> ProceduresResult:
     """Re-run the checks on stored reads that went to review, without a call.
 
     After a fix to the checks, a read that went to review may now pass. Each
@@ -252,6 +285,7 @@ def recheck(conn: psycopg.Connection, text_dir: Path) -> ProceduresResult:
     Args:
         conn: Connection with write access, in autocommit mode outside tests.
         text_dir: Directory of ``{accession}.txt`` files from the fetch stage.
+        raw_dir: Directory of raw filings, for the vote tables.
 
     Returns:
         Counts and failure messages.
@@ -278,7 +312,7 @@ def recheck(conn: psycopg.Connection, text_dir: Path) -> ProceduresResult:
         if proxy is None or text is None:
             tally.add("failed", accession, "text file missing" if text is None else "not published")
             continue
-        items = _items(conn, proxy)
+        context = _Context(_items(conn, proxy), _tables(raw_dir, accession))
         with conn.transaction():
             earlier = conn.execute(
                 "select string_agg(check_name || ': ' || coalesce(detail, ''), '; ' "
@@ -293,7 +327,7 @@ def recheck(conn: psycopg.Connection, text_dir: Path) -> ProceduresResult:
                 "and (detail is null or detail not like 'rechecked;%%')",
                 (f"rechecked; earlier: {earlier[0] if earlier else None}", run_id),
             )
-            _apply(conn, proxy, items, text, output, run_id, tally)
+            _apply(conn, proxy, context, text, output, run_id, tally)
     names = ("read", "in_review", "failed", "submitted", "waiting")
     return ProceduresResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
 
@@ -307,16 +341,17 @@ def _run(args: argparse.Namespace) -> int:
     try:
         if args.recheck:
             with psycopg.connect(database_url_from_env(), autocommit=True) as conn:
-                result = recheck(conn, cache_dir_from_env() / "text")
+                cache = cache_dir_from_env()
+                result = recheck(conn, cache / "text", cache / "raw")
             return _print(result)
         settings = extract_settings_from_env()
-        text_dir = cache_dir_from_env() / "text"
+        cache = cache_dir_from_env()
         # Autocommit: each proxy's writes commit on their own.
         with psycopg.connect(database_url_from_env(), autocommit=True) as conn:
             # The SDK reads ANTHROPIC_API_KEY itself; this code never touches it.
             result = run(
-                conn, anthropic.Anthropic(), settings, text_dir, mode=mode,
-                limit=args.limit, accession=args.filing,
+                conn, anthropic.Anthropic(), settings, cache / "text", mode=mode,
+                limit=args.limit, accession=args.filing, raw_dir=cache / "raw",
             )  # fmt: skip
     except ConfigError as error:
         print(f"procedures: {error}", file=sys.stderr)

@@ -98,7 +98,7 @@ def test_direct_read_writes_rows_and_deadline(conn: psycopg.Connection, tmp_path
     assert len(content.split()) < 9000
     assert conn.execute(
         "select status, prompt_version from extraction_runs where kind = 'procedures'"
-    ).fetchall() == [("succeeded", "1")]
+    ).fetchall() == [("succeeded", "2")]
 
 
 def test_problem_read_goes_to_review_and_writes_nothing(
@@ -320,7 +320,7 @@ def test_cli_recheck(
     monkeypatch.setenv("OBR_DATABASE_URL", role_urls["pipeline_rw"])
     monkeypatch.setenv("OBR_CACHE_DIR", str(tmp_path))
 
-    def fake(conn: object, text_dir: Path) -> ProceduresResult:
+    def fake(conn: object, text_dir: Path, raw_dir: Path) -> ProceduresResult:
         return ProceduresResult(read=2)
 
     monkeypatch.setattr(stage, "recheck", fake)
@@ -329,3 +329,27 @@ def test_cli_recheck(
     assert "procedures: 2 read, 0 in review" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         main(["procedures", "--recheck", "--filing", PROXY])
+
+
+INTEL_ROW = (
+    "2. Ratification of selection of independent registered public accounting firm | For, "
+    "against or abstain. | Majority of shares present or represented.*** | Counted as vote. Same "
+    "effect as votes against. | No effect."
+)
+
+
+def test_vote_tables_are_sent_and_quotable(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # A row rebuilt from the proxy's HTML (merged cells repeated) is a valid quote.
+    _setup(conn, tmp_path)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    table = Path(__file__).parent.parent / "fixtures" / "filings" / "intc-2026-vote-table.htm"
+    (raw / f"{PROXY}.htm").write_bytes(table.read_bytes())
+    read = _read()
+    read["items"][1]["broker_non_votes"] = {"effect": "no_effect", "quote": INTEL_ROW}
+    recorder = Recorder(stream_response(_message(read)))
+
+    result = run(conn, mock_client(recorder), SETTINGS, tmp_path, mode="direct", raw_dir=raw)
+
+    assert result == ProceduresResult(read=1)
+    assert INTEL_ROW in recorder.body()["messages"][0]["content"]

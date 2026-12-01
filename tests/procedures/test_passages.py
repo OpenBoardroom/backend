@@ -32,3 +32,10 @@ def test_passages_merge_overlaps_and_cap() -> None:
 
 def test_no_voting_text_gives_nothing() -> None:
     assert select_passages("A letter to shareholders about our year.") == ""
+
+
+def test_non_breaking_hyphens_match() -> None:
+    text = "Intro.\nTREATMENT OF ABSTENTIONS & BROKER NON‑VOTES\nUnrelated.\n"
+    assert "BROKER NON‑VOTES" in select_passages(
+        "A.\nB.\nC.\n" + text.replace("ABSTENTIONS & ", "")
+    )
