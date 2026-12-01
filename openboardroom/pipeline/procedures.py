@@ -33,7 +33,7 @@ from openboardroom.extract.llm import LlmSettings, procedures_request_params
 from openboardroom.extract.spec import PROCEDURES_PROMPT_VERSION
 from openboardroom.pipeline import llm_stage
 from openboardroom.pipeline.llm_stage import Mode, Tally
-from openboardroom.procedures.checks import PARTS, deadline_only, problems
+from openboardroom.procedures.checks import PARTS, deadline_only, problems, withheld_applies
 from openboardroom.procedures.passages import select_passages
 
 
@@ -136,12 +136,14 @@ def _write(
     conn: psycopg.Connection, proxy: Proxy, items: list[dict[str, object]],
     read: dict[str, Any], run_id: int,
 ) -> None:  # fmt: skip
-    ids = {str(item["number"]): item["id"] for item in items}
+    by_number = {str(item["number"]): item for item in items}
     for entry in read["items"]:
-        values: list[object] = [ids[f"{entry['number']}{entry['part']}"], run_id]
+        item = by_number[f"{entry['number']}{entry['part']}"]
+        values: list[object] = [item["id"], run_id]
         for part in PARTS:
             treatment = entry[part]
-            if treatment is None:
+            # An answer for a part that doesn't apply is neither checked nor stored.
+            if treatment is None or (part == "withheld" and not withheld_applies(item)):
                 values += [None, None]
             else:
                 values += [treatment["effect"], treatment["quote"] or None]
@@ -238,13 +240,75 @@ def run(
     return ProceduresResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
 
 
+def recheck(conn: psycopg.Connection, text_dir: Path) -> ProceduresResult:
+    """Re-run the checks on stored reads that went to review, without a call.
+
+    After a fix to the checks, a read that went to review may now pass. Each
+    published proxy whose latest procedures run at this prompt version has a
+    read, failed a check and stored nothing is checked again as the stage would
+    check it. The run's detail keeps the earlier failures. Refused runs (no
+    read) and reads already stored are left alone.
+
+    Args:
+        conn: Connection with write access, in autocommit mode outside tests.
+        text_dir: Directory of ``{accession}.txt`` files from the fetch stage.
+
+    Returns:
+        Counts and failure messages.
+    """
+    tally = Tally()
+    runs = conn.execute(
+        """
+        select r.id, r.output, f.accession from extraction_runs r
+        join filings f on f.id = r.filing_id
+        where r.kind = 'procedures' and r.prompt_version = %s and r.status = 'succeeded'
+          and r.output is not null
+          and r.id = (select max(r2.id) from extraction_runs r2
+                      where r2.filing_id = r.filing_id and r2.kind = 'procedures')
+          and exists (select 1 from check_results c where c.extraction_run_id = r.id
+                      and not c.passed)
+          and not exists (select 1 from item_vote_procedures p where p.extraction_run_id = r.id)
+        order by r.id
+        """,
+        (PROCEDURES_PROMPT_VERSION,),
+    ).fetchall()
+    for run_id, output, accession in runs:
+        proxy = _relink(conn, accession)
+        text = llm_stage.read_text(text_dir, accession)
+        if proxy is None or text is None:
+            tally.add("failed", accession, "text file missing" if text is None else "not published")
+            continue
+        items = _items(conn, proxy)
+        with conn.transaction():
+            earlier = conn.execute(
+                "select string_agg(check_name || ': ' || coalesce(detail, ''), '; ' "
+                "order by check_name) from check_results "
+                "where extraction_run_id = %s and not passed",
+                (run_id,),
+            ).fetchone()
+            conn.execute("delete from check_results where extraction_run_id = %s", (run_id,))
+            # The first recheck records why the read was in review.
+            conn.execute(
+                "update extraction_runs set detail = %s where id = %s "
+                "and (detail is null or detail not like 'rechecked;%%')",
+                (f"rechecked; earlier: {earlier[0] if earlier else None}", run_id),
+            )
+            _apply(conn, proxy, items, text, output, run_id, tally)
+    names = ("read", "in_review", "failed", "submitted", "waiting")
+    return ProceduresResult(**{n: tally.counts[n] for n in names}, errors=tally.errors)
+
+
 def _run(args: argparse.Namespace) -> int:
-    if args.collect and (args.limit is not None or args.filing is not None):
-        args.parser.error("--collect takes no --limit or --filing")
+    if (args.collect or args.recheck) and (args.limit is not None or args.filing is not None):
+        args.parser.error("--collect and --recheck take no --limit or --filing")
     if args.submit and args.filing is not None:
         args.parser.error("--filing works only in direct mode, not with --submit")
     mode: Mode = "collect" if args.collect else "submit" if args.submit else "direct"
     try:
+        if args.recheck:
+            with psycopg.connect(database_url_from_env(), autocommit=True) as conn:
+                result = recheck(conn, cache_dir_from_env() / "text")
+            return _print(result)
         settings = extract_settings_from_env()
         text_dir = cache_dir_from_env() / "text"
         # Autocommit: each proxy's writes commit on their own.
@@ -257,6 +321,10 @@ def _run(args: argparse.Namespace) -> int:
     except ConfigError as error:
         print(f"procedures: {error}", file=sys.stderr)
         return 1
+    return _print(result)
+
+
+def _print(result: ProceduresResult) -> int:
     for error in result.errors:
         print(f"procedures failed: {error}", file=sys.stderr)
     print(
@@ -284,12 +352,16 @@ def register(subparsers: SubParsers) -> None:
         help="Read published proxies' vote-counting rules and proposal deadline with Claude.",
         description=(
             "With no mode flag, read proxies now with direct calls. "
-            "--submit sends them as one message batch; --collect applies ended batches."
+            "--submit sends them as one message batch; --collect applies ended batches; "
+            "--recheck checks the stored reads in review again, without a call."
         ),
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--submit", action="store_true", help="send proxies as one batch")
     mode.add_argument("--collect", action="store_true", help="apply the results of ended batches")
+    mode.add_argument(
+        "--recheck", action="store_true", help="check stored reads in review again (no API call)"
+    )
     parser.add_argument("--limit", type=_positive, help="at most this many proxies")
     parser.add_argument("--filing", metavar="ACCESSION", help="only this proxy (direct mode)")
     parser.set_defaults(func=_run, parser=parser)

@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
+import pytest
 from review_seed import SETTINGS
 
 from openboardroom.extract.llm import procedures_request_params
@@ -129,3 +130,42 @@ def test_broker_not_applicable_must_say_brokers_may_vote() -> None:
     )
     read["items"][1]["broker_non_votes"] = _part("not_applicable", ROUTINE)
     assert problems(read, PROXY, ITEMS) == []
+
+
+def test_withheld_ignored_outside_plurality_elections() -> None:
+    # Batch run: 13 proxies quoted "For Against Abstain" (proxy-card cells) for a
+    # majority election, where withheld votes don't apply.
+    read = good()
+    read["items"][0]["withheld"] = _part("not_applicable", "For Against Abstain")
+    assert problems(read, PROXY, ITEMS) == []
+    plurality = [{**ITEMS[0], "vote_base": "plurality"}, *ITEMS[1:]]
+    assert "item 1: withheld quote not found" in problems(read, PROXY, plurality)
+
+
+NO_BROKER_VOTES = [
+    "There are not expected to be any broker non-votes with respect to voting on Proposal 2.",
+    "We do not expect broker non-votes for this proposal.",
+    "Accordingly, there are no broker non-votes on this proposal.",
+    "As described above, broker non-votes are not expected to occur in connection with "
+    "Proposal Two.",
+    "NYSE member brokers who do not receive instructions are expected to be able to vote on this "
+    "proposal.",
+]
+BROKERS_CANNOT = (
+    "If you do not provide instructions, the organization that holds your shares will not be "
+    "authorized to vote your shares, which will result in a broker non-vote."
+)
+
+
+@pytest.mark.parametrize(
+    ("quote", "accepted"),
+    [*((q, True) for q in NO_BROKER_VOTES), (BROKERS_CANNOT, False),
+     ("If brokers are not permitted to vote on this matter, the result is a broker non-vote.",
+      False)],
+)  # fmt: skip
+def test_broker_not_applicable_wordings(quote: str, accepted: bool) -> None:
+    text = PROXY + "\n" + quote + "\n"
+    read = good()
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", quote)
+    found = problems(read, text, ITEMS)
+    assert (found == []) is accepted, found

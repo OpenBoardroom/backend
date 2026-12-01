@@ -12,7 +12,7 @@ from test_extract import BATCH_ID, batch, result_line
 
 from openboardroom.cli import main
 from openboardroom.pipeline import procedures as stage
-from openboardroom.pipeline.procedures import ProceduresResult, run
+from openboardroom.pipeline.procedures import ProceduresResult, recheck, run
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "filings" / "googl-2026-def14a.txt"
 PROXY = "0000320193-26-000001"
@@ -86,8 +86,9 @@ def test_direct_read_writes_rows_and_deadline(conn: psycopg.Connection, tmp_path
     result = run(conn, mock_client(recorder), SETTINGS, tmp_path, mode="direct")
 
     assert result == ProceduresResult(read=1)
+    # Item 1 isn't a plurality election, so its withheld answer isn't stored.
     assert _stored(conn) == [
-        ("counted_against", "no_effect", "not_applicable"),
+        ("counted_against", "no_effect", None),
         ("counted_against", "no_effect", None),
     ]
     assert _stage_and_deadline(conn) == ("published", "2026-12-25")
@@ -256,3 +257,75 @@ def test_deadline_only_problem_keeps_the_items(conn: psycopg.Connection, tmp_pat
         "on r.id = c.extraction_run_id where r.kind = 'procedures' and not c.passed"
     ).fetchall()
     assert failed == [("proposal_deadline quote is not the Rule 14a-8 deadline",)]
+
+
+def test_plurality_election_keeps_its_withheld_answer(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _setup(conn, tmp_path)
+    conn.execute("update ballot_items set vote_base = 'plurality' where number = '1'")
+    run(conn, mock_client(Recorder(stream_response(_message(_read())))), SETTINGS, tmp_path,
+        mode="direct")  # fmt: skip
+    assert _stored(conn)[0] == ("counted_against", "no_effect", "not_applicable")
+
+
+FIXED = "Broker non-votes count as described in our voting section."
+
+
+def test_recheck_applies_a_stored_read_that_now_passes(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    _setup(conn, tmp_path)
+    run(conn, mock_client(Recorder(stream_response(_message(_read(broker_quote=FIXED))))),
+        SETTINGS, tmp_path, mode="direct")  # fmt: skip
+    assert _stored(conn) == []
+    # Nothing changes while the read still fails.
+    still = recheck(conn, tmp_path)
+    assert (still.read, still.in_review) == (0, 1)
+    assert _stored(conn) == []
+    text = tmp_path / f"{PROXY}.txt"
+    text.write_text(text.read_text(encoding="utf-8") + "\n" + FIXED + "\n", encoding="utf-8")
+
+    result = recheck(conn, tmp_path)
+
+    assert result == ProceduresResult(read=1)
+    assert len(_stored(conn)) == 2
+    assert _stage_and_deadline(conn) == ("published", "2026-12-25")
+    detail = conn.execute("select detail from extraction_runs where kind = 'procedures'").fetchone()
+    assert detail is not None and detail[0].startswith("rechecked; earlier: quotes: item 1")
+    assert conn.execute(
+        "select count(*) from check_results c join extraction_runs r "
+        "on r.id = c.extraction_run_id where r.kind = 'procedures' and not c.passed"
+    ).fetchone() == (0,)
+    # A stored read is never rechecked again.
+    assert recheck(conn, tmp_path) == ProceduresResult()
+
+
+def test_recheck_leaves_deadline_only_reads_alone(conn: psycopg.Connection, tmp_path: Path) -> None:
+    _setup(conn, tmp_path)
+    read = _read()
+    read["proposal_deadline"] = {
+        "date": "2026-12-25",
+        "quote": "no later than Friday, December 25, 2026.",
+    }
+    run(conn, mock_client(Recorder(stream_response(_message(read)))), SETTINGS, tmp_path,
+        mode="direct")  # fmt: skip
+    assert recheck(conn, tmp_path) == ProceduresResult()
+
+
+def test_cli_recheck(
+    monkeypatch: pytest.MonkeyPatch, role_urls: dict[str, str], tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("OBR_DATABASE_URL", role_urls["pipeline_rw"])
+    monkeypatch.setenv("OBR_CACHE_DIR", str(tmp_path))
+
+    def fake(conn: object, text_dir: Path) -> ProceduresResult:
+        return ProceduresResult(read=2)
+
+    monkeypatch.setattr(stage, "recheck", fake)
+
+    assert main(["procedures", "--recheck"]) == 0
+    assert "procedures: 2 read, 0 in review" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["procedures", "--recheck", "--filing", PROXY])

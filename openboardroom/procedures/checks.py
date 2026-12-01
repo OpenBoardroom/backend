@@ -14,11 +14,34 @@ PARTS = ("abstentions", "broker_non_votes", "withheld")
 # A Rule 14a-8 deadline is about inclusion in the proxy materials.
 _RULE_14A8 = re.compile(r"(?i)14a-8|proxy\s+statement|proxy\s+materials")
 _OTHER_DEADLINE = re.compile(r"(?i)14a-19|advance\s+notice")
-# A broker non-vote can't occur only where brokers may vote: the quote must say so.
+# A broker non-vote can't occur only where brokers may vote: the quote must say
+# so, or say that no broker non-votes are expected (batch run, 2026-11-30).
 _BROKERS_MAY_VOTE = re.compile(
     r"(?i)routine|discretion|may\s+vote|permitted\s+to\s+vote|authority\s+to\s+vote"
-    r"|entitled\s+to\s+vote"
+    r"|entitled\s+to\s+vote|able\s+to\s+vote"
 )
+_BROKERS_CANNOT = re.compile(
+    r"(?i)\bnot\s+(be\s+)?(permitted|authorized|able|entitled)\s+to\s+vote"
+)
+_NO_BROKER_NON_VOTES = re.compile(
+    r"(?i)\bno\s+broker\s+non-?votes|not\s+expect(ed)?\s+(to\s+be\s+any\s+)?broker\s+non-?votes"
+    r"|broker\s+non-?votes\s+(are|is)\s+not\s+expected"
+)
+
+
+def withheld_applies(item: dict[str, object]) -> bool:
+    """Whether withheld votes are part of Item 21(b) for an item: plurality director elections.
+
+    The same rule as ``quality.checks``; an answer for an item where it doesn't
+    apply is neither checked nor stored.
+    """
+    return item.get("vote_base") == "plurality" and item.get("category") == "director_election"
+
+
+def _says_no_broker_non_votes(quote: str) -> bool:
+    if _NO_BROKER_NON_VOTES.search(quote):
+        return True
+    return bool(_BROKERS_MAY_VOTE.search(quote)) and not _BROKERS_CANNOT.search(quote)
 
 
 def _key(entry: dict[str, Any]) -> str:
@@ -26,7 +49,8 @@ def _key(entry: dict[str, Any]) -> str:
 
 
 def _item_problems(read: dict[str, Any], text: str, items: list[dict[str, object]]) -> list[str]:
-    sent = [f"{item['number']}{item.get('part', '')}" for item in items]
+    by_key = {f"{item['number']}{item.get('part', '')}": item for item in items}
+    sent = list(by_key)
     found: list[str] = []
     seen: set[str] = set()
     for entry in read["items"]:
@@ -42,12 +66,14 @@ def _item_problems(read: dict[str, Any], text: str, items: list[dict[str, object
             treatment = entry[part]
             if treatment is None or treatment["effect"] == "not_stated":
                 continue
+            if part == "withheld" and not withheld_applies(by_key[key]):
+                continue
             if quote_problem(f"{part} quote", treatment["quote"], text):
                 found.append(f"item {key}: {part} quote not found")
             elif (
                 part == "broker_non_votes"
                 and treatment["effect"] == "not_applicable"
-                and not _BROKERS_MAY_VOTE.search(treatment["quote"])
+                and not _says_no_broker_non_votes(treatment["quote"])
             ):
                 found.append(
                     f"item {key}: broker_non_votes not_applicable quote "
