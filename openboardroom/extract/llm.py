@@ -27,6 +27,9 @@ from anthropic.types.shared import ErrorResponse
 from openboardroom.extract.regex import Candidate
 from openboardroom.extract.spec import (
     output_schema,
+    procedures_prompt,
+    procedures_schema,
+    procedures_user_message,
     results_prompt,
     results_schema,
     results_user_message,
@@ -285,6 +288,34 @@ def supplement_request_params(
         "output_config": {
             "effort": settings.effort,
             "format": {"type": "json_schema", "schema": supplement_schema()},
+        },
+    }
+
+
+def procedures_request_params(
+    settings: LlmSettings, passages: str, items: list[dict[str, object]], tables: str = ""
+) -> dict[str, object]:
+    """Build the Messages API parameters for one voting-procedures read (BR-45).
+
+    Args:
+        settings: Model settings.
+        passages: The proxy's voting-procedure passages.
+        items: The meeting's items.
+        tables: The proxy's vote tables, rebuilt with merged cells repeated.
+
+    Returns:
+        Parameters shaped like ``request_params``, for direct and batch calls.
+    """
+    content = procedures_user_message(passages, items, tables)
+    return {
+        "model": settings.model,
+        "max_tokens": settings.max_tokens,
+        "system": procedures_prompt(),
+        "messages": [{"role": "user", "content": content}],
+        "thinking": {"type": "adaptive"},
+        "output_config": {
+            "effort": settings.effort,
+            "format": {"type": "json_schema", "schema": procedures_schema()},
         },
     }
 

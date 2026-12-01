@@ -50,8 +50,12 @@ _HOW_OFTEN = (
     r"|annual(ly)?(?!\s+meetings?))"
 )
 _SAME_SENTENCE = r"[^.]{0,200}?"
+# "Will continue to hold" and "intends to hold" state a decision too: Qualcomm's
+# 2026 8-K says "the Company will continue to hold an advisory vote on executive
+# compensation annually" (BR-45).
+_DECIDED = r"(determined|decided|resolved|will\s+(continue\s+to\s+)?hold|intends\s+to\s+hold)"
 _FREQUENCY = re.compile(
-    rf"(?is)\b(determined|decided|resolved)\b{_SAME_SENTENCE}"
+    rf"(?is)\b{_DECIDED}\b{_SAME_SENTENCE}"
     rf"(\b{_SUBJECT}\b{_SAME_SENTENCE}\b{_HOW_OFTEN}\b"
     rf"|\b{_HOW_OFTEN}\b{_SAME_SENTENCE}\b{_SUBJECT}\b)"
 )
@@ -186,13 +190,44 @@ def _results_filed(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext
     return CheckResult("misses", FILED_MISSING.format(by=by, start=meeting.meeting_date), None)
 
 
-# Says where we looked. A decision already reported in a 10-Q, 10-K or proxy
-# statement satisfies 5.07(d) (Form 8-K General Instruction B.3; Rule 12b-2;
-# verified 2026-11-30, #43). This check doesn't read those, so a reviewer does.
+# A decision already reported in a 10-Q, 10-K or proxy statement satisfies
+# 5.07(d) (Form 8-K General Instruction B.3; Rule 12b-2; verified 2026-11-30,
+# #43), so all of them are read. The limit is the earlier of 150 days after the
+# meeting and 60 days before the Rule 14a-8 deadline the proxy states (BR-45).
 FREQUENCY_MISSING = (
-    "No decision on say-on-pay frequency found in {accessions} (the 8-Ks and 8-K/As stored for "
-    "the 150 days after the {meeting} meeting); 10-Q and 10-K filings were not searched"
+    "No decision on say-on-pay frequency found in {accessions} (the 8-Ks, 8-K/As, 10-Qs, 10-Ks "
+    "and proxies stored for {start}..{limit}{limit_note})"
 )
+FREQUENCY_FOUND = "Decision on say-on-pay frequency disclosed in {accession} ({filed})"
+FREQUENCY_WAITING = "The limit, {limit}, hasn't passed"
+FREQUENCY_UNCOVERED = "Discovery has searched this company only for {start}..{end}"
+FREQUENCY_UNSEARCHED = "Discovery has no record of searching this company"
+FREQUENCY_UNREAD = "A filing before the limit isn't in the text cache"
+FREQUENCY_UNSEARCHED_PERIODIC = (
+    "Discovery hasn't searched for this meeting's 10-Qs and 10-Ks through {limit}"
+)
+FREQUENCY_NO_VOTE = "No say-on-pay frequency vote at this meeting"
+_LIMIT_DEADLINE = ", the earlier of 150 days and 60 days before the proposal deadline"
+_LIMIT_DAYS = ", 150 days; no proposal deadline stored"
+_LIMIT_EARLY = ", 150 days; the stored proposal deadline less 60 days falls before the meeting"
+FREQUENCY_FORMS = ("8-K", "8-K/A", "10-Q", "10-K", "DEF 14A")
+PROPOSAL_DEADLINE_DAYS = 60
+
+
+def _frequency_limit(conn: psycopg.Connection, meeting: Meeting) -> tuple[date, str]:
+    """The 5.07(d) limit, and the evidence note saying how it was set."""
+    limit = meeting.meeting_date + timedelta(FREQUENCY_DAYS)
+    row = conn.execute(
+        "select proposal_deadline from meetings where id = %s", (meeting.meeting_id,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return limit, _LIMIT_DAYS
+    by_deadline = row[0] - timedelta(PROPOSAL_DEADLINE_DAYS)
+    if by_deadline <= meeting.meeting_date:
+        # Can't be this meeting's next-year deadline; a one-day window would
+        # make a false miss (final review).
+        return limit, _LIMIT_EARLY
+    return min(limit, by_deadline), _LIMIT_DEADLINE
 
 
 def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) -> CheckResult:
@@ -202,12 +237,12 @@ def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) ->
         (meeting.meeting_id,),
     ).fetchone()
     if has_vote is None:
-        return CheckResult("not_applicable", "No say-on-pay frequency vote at this meeting", None)
-    last = meeting.meeting_date + timedelta(FREQUENCY_DAYS)
+        return CheckResult("not_applicable", FREQUENCY_NO_VOTE, None)
+    limit, note = _frequency_limit(conn, meeting)
     filings = conn.execute(
         "select accession, filed_at::date, source_url from filings where company_id = %s "
-        "and form in ('8-K', '8-K/A') and filed_at::date between %s and %s order by filed_at",
-        (meeting.company_id, meeting.meeting_date, last),
+        "and form = any(%s) and filed_at::date between %s and %s order by filed_at, accession",
+        (meeting.company_id, list(FREQUENCY_FORMS), meeting.meeting_date, limit),
     ).fetchall()
     unread = False
     for accession, filed, url in filings:
@@ -216,14 +251,32 @@ def _frequency(conn: psycopg.Connection, meeting: Meeting, ctx: CheckContext) ->
             unread = True
         elif _FREQUENCY.search(text):
             return CheckResult(
-                "meets", f"Decision on say-on-pay frequency disclosed in {accession} ({filed})", url
+                "meets", FREQUENCY_FOUND.format(accession=accession, filed=filed), url
             )
-    if ctx.today <= last:
-        return CheckResult("unclear", "150 days after the meeting haven't passed", None)
+    if ctx.today <= limit:
+        return CheckResult("unclear", FREQUENCY_WAITING.format(limit=limit), None)
+    # Our own search must cover the whole window before an absence counts.
+    covered = conn.execute(
+        "select polled_from, polled_through from discovery_coverage where company_id = %s",
+        (meeting.company_id,),
+    ).fetchone()
+    if covered is None:
+        return CheckResult("unclear", FREQUENCY_UNSEARCHED, None)
+    if covered[0] > meeting.meeting_date or covered[1] < limit:
+        evidence = FREQUENCY_UNCOVERED.format(start=covered[0], end=covered[1])
+        return CheckResult("unclear", evidence, None)
+    searched = conn.execute(
+        "select frequency_searched_through from meetings where id = %s", (meeting.meeting_id,)
+    ).fetchone()
+    if searched is None or searched[0] is None or searched[0] < limit:
+        evidence = FREQUENCY_UNSEARCHED_PERIODIC.format(limit=limit)
+        return CheckResult("unclear", evidence, None)
     if unread:
-        return CheckResult("unclear", "A filing in the 150 days isn't in the text cache", None)
+        return CheckResult("unclear", FREQUENCY_UNREAD, None)
     read = ", ".join(accession for accession, _, _ in filings) or "no filings"
-    evidence = FREQUENCY_MISSING.format(accessions=read, meeting=meeting.meeting_date)
+    evidence = FREQUENCY_MISSING.format(
+        accessions=read, start=meeting.meeting_date, limit=limit, limit_note=note
+    )
     return CheckResult("misses", evidence, None)
 
 
@@ -242,20 +295,66 @@ def _vote_required(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> C
     return CheckResult("misses", evidence, item.source_url)
 
 
-COUNTING_MISSING = (
-    "No treatment of abstentions or broker non-votes stated for item {number} ({title})"
-)
+COUNTING_MISSING = "No treatment of {parts} stated for item {number} ({title})"
+COUNTING_MEETS = "Treatment of {parts} stated for item {number}"
+COUNTING_UNREAD = "No voting-procedures read for item {number}"
+COUNTING_UNCOVERED = "The voting-procedures read for item {number} doesn't cover {parts}"
+_PART_NAMES = {
+    "abstentions": "abstentions",
+    "broker_non_votes": "broker non-votes",
+    "withheld": "withheld votes",
+}
+
+
+def _joined(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _counting_parts(item: Item) -> tuple[str, ...]:
+    """The parts of Item 21(b) that apply, decided from stored data (BR-45 spec).
+
+    A plurality director election offers "withhold" instead of "abstain";
+    every item can have broker non-votes (on a routine matter, the proxy's
+    statement that brokers may vote is the treatment).
+    """
+    if item.vote_base == "plurality" and item.category == "director_election":
+        return ("broker_non_votes", "withheld")
+    return ("abstentions", "broker_non_votes")
 
 
 def _vote_counting(conn: psycopg.Connection, item: Item, ctx: CheckContext) -> CheckResult:
     if not _active(item):
         return CheckResult("not_applicable", f"Item {item.number} was withdrawn", item.source_url)
-    if item.vote_base == "plurality" or item.abstentions_count_against is not None:
-        return CheckResult(
-            "meets", f"Treatment of abstentions stated for item {item.number}", item.source_url
+    row = conn.execute(
+        "select abstentions_effect, broker_non_votes_effect, withheld_effect "
+        "from item_vote_procedures where ballot_item_id = %s",
+        (item.ballot_item_id,),
+    ).fetchone()
+    if row is None:
+        return CheckResult("unclear", COUNTING_UNREAD.format(number=item.number), item.source_url)
+    effects: dict[str, str | None] = dict(
+        zip(("abstentions", "broker_non_votes", "withheld"), row, strict=True)
+    )
+    parts = _counting_parts(item)
+    # Null: the read gave no answer for a part that applies (it judged the item
+    # differently). That's our gap, not a statement missing from the proxy.
+    unanswered = [p for p in parts if effects[p] is None]
+    if unanswered:
+        evidence = COUNTING_UNCOVERED.format(
+            number=item.number, parts=_joined([_PART_NAMES[p] for p in unanswered])
         )
-    evidence = COUNTING_MISSING.format(number=item.number, title=item.title or "untitled")
-    return CheckResult("misses", evidence, item.source_url)
+        return CheckResult("unclear", evidence, item.source_url)
+    missing = [p for p in parts if effects[p] == "not_stated"]
+    if missing:
+        evidence = COUNTING_MISSING.format(
+            parts=_joined([_PART_NAMES[p] for p in missing]), number=item.number,
+            title=item.title or "untitled",
+        )  # fmt: skip
+        return CheckResult("misses", evidence, item.source_url)
+    evidence = COUNTING_MEETS.format(
+        parts=_joined([_PART_NAMES[p] for p in parts]), number=item.number
+    )
+    return CheckResult("meets", evidence, item.source_url)
 
 
 # --- Tier 2: filing practices -------------------------------------------------------
@@ -379,20 +478,21 @@ CHECKS: tuple[Check, ...] = (
     Check("results_filed", "required", "meeting", "Form 8-K Item 5.07: results are filed",
           _results_filed, (FILED_MISSING, "Results filed {filed}", "Results not yet searched for")),
     Check("frequency_decision_disclosed", "required", "meeting",
-          "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days",
-          _frequency, (FREQUENCY_MISSING, "No say-on-pay frequency vote at this meeting",
-                       "A filing in the 150 days isn't in the text cache",
-                       "Decision on say-on-pay frequency disclosed in {accession} ({filed})",
-                       "150 days after the meeting haven't passed")),
+          "Form 8-K Item 5.07(d): the board's decision on say-on-pay frequency, within 150 days "
+          "and no later than 60 days before the Rule 14a-8 proposal deadline",
+          _frequency, (FREQUENCY_MISSING, FREQUENCY_NO_VOTE, FREQUENCY_UNREAD, FREQUENCY_FOUND,
+                       FREQUENCY_WAITING, FREQUENCY_UNCOVERED, FREQUENCY_UNSEARCHED,
+                       FREQUENCY_UNSEARCHED_PERIODIC)),
     Check("vote_required_stated", "required", "item",
           "Schedule 14A Item 21(a): the vote required, except for auditor approval",
           _vote_required, (REQUIRED_MISSING, "Vote standard stated for item {number}",
                            "Auditor ratification is outside Item 21(a)",
                            "Item {number} was withdrawn"), phase="proxy"),
     Check("vote_counting_stated", "required", "item",
-          "Schedule 14A Item 21(b): how votes are counted, abstentions and broker non-votes",
-          _vote_counting, (COUNTING_MISSING, "Treatment of abstentions stated for item {number}"),
-          phase="proxy"),
+          "Schedule 14A Item 21(b): how votes are counted, including abstentions, broker "
+          "non-votes and, for elections, withheld votes",
+          _vote_counting, (COUNTING_MISSING, COUNTING_MEETS, COUNTING_UNREAD, COUNTING_UNCOVERED,
+                           "Item {number} was withdrawn"), phase="proxy"),
     Check("results_machine_readable", "practice", "filing", "Vote counts are readable text",
           _machine_readable, ("Vote counts read from the text of {accession}",
                               "Counts not yet verified in the text of {accession}")),

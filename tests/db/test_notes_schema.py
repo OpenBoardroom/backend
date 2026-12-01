@@ -30,7 +30,7 @@ def test_filings_accept_8k_amendment(conn: psycopg.Connection) -> None:
     seed_filing(conn)
     _insert_filing(conn, "8-K/A")
     with pytest.raises(psycopg.errors.CheckViolation):
-        _insert_filing(conn, "10-K")
+        _insert_filing(conn, "S-1")  # 10-Q and 10-K are allowed since BR-45
 
 
 def test_notes_unique_per_kind_and_subject(conn: psycopg.Connection) -> None:

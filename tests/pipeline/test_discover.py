@@ -10,11 +10,12 @@ import json
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import psycopg
 import pytest
+from review_seed import seed_filing
 
 from openboardroom.cli import main
 from openboardroom.companies import sync_companies
@@ -761,3 +762,104 @@ def test_discover_stores_the_item_tag(conn: psycopg.Connection, tmp_path: Path) 
     assert conn.execute("select edgar_items from filings where form = 'DEF 14A'").fetchone() == (
         "kept",
     )
+
+
+# --- 10-Qs and 10-Ks for say-on-pay frequency meetings, and coverage (BR-45) --------
+
+APPLE_PROXY = "0001308179-26-000008"
+
+
+def _with_filings(rows: list[tuple[str, str, str]]) -> dict[str, Any]:
+    """Apple's submissions with extra (form, filed, accession) rows in filings.recent."""
+    submissions = load("submissions_aapl.json")
+    recent = submissions["filings"]["recent"]
+    for form, filed, accession in rows:
+        for name, column in recent.items():
+            if isinstance(column, list):
+                cast(list[Any], column).append(
+                    {"form": form, "filingDate": filed, "accessionNumber": accession,
+                     "primaryDocument": f"{accession}.htm"}.get(name, "")
+                )  # fmt: skip
+    return submissions
+
+
+def test_discover_collects_10q_10k_for_frequency_meetings_only(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    sync_companies(conn, apple_only(tmp_path, "2026-01-01,"))
+    seed_filing(conn, APPLE_PROXY, stage="published", meeting_date=date(2026, 2, 24))
+    extra = [
+        ("10-Q", "2026-05-01", "0000320193-26-000301"),  # inside 150 days
+        ("10-Q", "2026-07-31", "0000320193-26-000302"),  # after 2026-07-24
+        ("10-K", "2026-10-31", "0000320193-26-000303"),
+    ]
+
+    run(conn, FakeEdgar({"CIK0000320193.json": _with_filings(extra)}), *SEASON)
+    assert not [r for r in stored(conn) if r[1] in ("10-Q", "10-K")]
+
+    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    result = run(conn, FakeEdgar({"CIK0000320193.json": _with_filings(extra)}), *SEASON)
+
+    assert [r for r in stored(conn) if r[1] in ("10-Q", "10-K")] == [
+        ("2026-05-01", "10-Q", "0000320193-26-000301", "0000320193")
+    ]
+    assert result.new == 1
+
+
+def _coverage(conn: psycopg.Connection) -> tuple[str, str]:
+    row = conn.execute(
+        "select polled_from::text, polled_through::text from discovery_coverage"
+    ).fetchone()
+    assert row is not None
+    return row[0], row[1]
+
+
+def test_discover_records_coverage(conn: psycopg.Connection, tmp_path: Path) -> None:
+    sync_companies(conn, apple_only(tmp_path, "2026-01-01,"))
+
+    def poll(start: date, end: date, today: date = date(2027, 1, 31)) -> tuple[str, str]:
+        edgar = FakeEdgar({"CIK0000320193.json": load("submissions_aapl.json")})
+        with edgar.client() as client:
+            discover(conn, client, start, end, today=today)
+        return _coverage(conn)
+
+    # A run can't have searched past today.
+    assert poll(date(2026, 1, 1), date(2026, 6, 30), today=date(2026, 5, 31)) == (
+        "2026-01-01",
+        "2026-05-31",
+    )
+    assert poll(date(2026, 1, 1), date(2026, 6, 30)) == ("2026-01-01", "2026-06-30")
+    assert poll(date(2026, 3, 1), date(2026, 11, 30)) == ("2026-01-01", "2026-11-30")
+    # An older, shorter run never moves coverage backwards.
+    assert poll(date(2026, 1, 1), date(2026, 2, 1)) == ("2026-01-01", "2026-11-30")
+    # A run after a gap can't vouch for the gap: coverage restarts at it.
+    assert poll(date(2026, 12, 10), date(2026, 12, 31)) == ("2026-12-10", "2026-12-31")
+    # An earlier run that doesn't touch it doesn't change it.
+    assert poll(date(2026, 1, 1), date(2026, 3, 1)) == ("2026-12-10", "2026-12-31")
+
+
+def test_10q_found_for_a_meeting_stored_after_the_season_run(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review: the season is discovered before its proxies are extracted.
+    # A later short run must go back for the meeting's 10-Qs and only then
+    # vouch for them.
+    sync_companies(conn, apple_only(tmp_path, "2026-01-01,"))
+    extra = [("10-Q", "2026-05-01", "0000320193-26-000301")]
+
+    def poll(start: date, end: date) -> None:
+        edgar = FakeEdgar({"CIK0000320193.json": _with_filings(extra)})
+        with edgar.client() as client:
+            discover(conn, client, start, end, today=date(2026, 11, 30))
+
+    poll(*SEASON)
+    seed_filing(conn, "0000320193-26-000001", stage="published", meeting_date=date(2026, 2, 24))
+    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    assert conn.execute("select frequency_searched_through from meetings").fetchall() == [(None,)]
+
+    poll(date(2026, 11, 29), date(2026, 11, 30))
+
+    assert ("2026-05-01", "10-Q", "0000320193-26-000301", "0000320193") in stored(conn)
+    assert conn.execute("select frequency_searched_through::text from meetings").fetchall() == [
+        ("2026-11-30",)
+    ]

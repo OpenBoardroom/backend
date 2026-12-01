@@ -23,6 +23,9 @@ TEXTS_PROMPT_VERSION = "1"
 SUPPLEMENT_PROMPT_VERSION = "2"
 # Reading 8-K Item 5.07 results (spec §6.5, update 2026-11-28); prompt and schema share it.
 RESULTS_PROMPT_VERSION = "1"
+# The voting-procedures read (BR-45): Item 21(b) treatment and the 14a-8 deadline.
+# v2: vote tables rebuilt from the HTML with merged cells repeated (batch run, 2026-11-30).
+PROCEDURES_PROMPT_VERSION = "2"
 
 _PROMPTS = files("openboardroom.extract") / "prompts"
 # A closing tag inside the untrusted filing text would end the data block early.
@@ -207,6 +210,67 @@ def validate_supplement(output: object) -> list[str]:
         One ``path: message`` string per schema error; empty when valid.
     """
     found: list[ValidationError] = list(_supplement_validator().iter_errors(cast(Any, output)))  # pyright: ignore[reportUnknownMemberType]
+    return [
+        f"{'/'.join(str(part) for part in error.path) or '<root>'}: {error.message}"
+        for error in sorted(found, key=lambda e: [str(part) for part in e.path])
+    ]
+
+
+def procedures_prompt() -> str:
+    """Return the system prompt for a voting-procedures read.
+
+    Returns:
+        The contents of ``prompts/procedures-v{PROCEDURES_PROMPT_VERSION}.md``.
+    """
+    return (_PROMPTS / f"procedures-v{PROCEDURES_PROMPT_VERSION}.md").read_text(encoding="utf-8")
+
+
+def procedures_schema() -> dict[str, object]:
+    """Return the JSON Schema for a voting-procedures read.
+
+    Returns:
+        A fresh copy of ``prompts/procedures-schema-v{PROCEDURES_PROMPT_VERSION}.json``.
+    """
+    path = _PROMPTS / f"procedures-schema-v{PROCEDURES_PROMPT_VERSION}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@cache
+def _procedures_validator() -> Draft202012Validator:
+    return Draft202012Validator(procedures_schema())
+
+
+def procedures_user_message(passages: str, items: list[dict[str, object]], tables: str = "") -> str:
+    r"""Build the user message for one voting-procedures read.
+
+    Args:
+        passages: The proxy's voting-procedure passages (``procedures.passages``).
+        items: The meeting's items: number, title, category, and vote base.
+        tables: The proxy's vote tables (``procedures.tables.vote_tables``).
+
+    Returns:
+        The items as JSON, then the passages inside ``<passages>`` tags and the
+        tables inside ``<tables>`` tags, with closing tags escaped.
+    """
+    body = re.sub(r"</(passages|tables)", r"<\\/\1", passages, flags=re.IGNORECASE)
+    rows = re.sub(r"</(passages|tables)", r"<\\/\1", tables, flags=re.IGNORECASE)
+    return (
+        "The meeting's items:\n"
+        f"{json.dumps(items, indent=2, ensure_ascii=False)}\n\n"
+        f"<passages>\n{body}\n</passages>\n\n<tables>\n{rows}\n</tables>"
+    )
+
+
+def validate_procedures(output: object) -> list[str]:
+    """Check a voting-procedures read against its schema.
+
+    Args:
+        output: Parsed JSON from the model.
+
+    Returns:
+        One ``path: message`` string per schema error; empty when valid.
+    """
+    found: list[ValidationError] = list(_procedures_validator().iter_errors(cast(Any, output)))  # pyright: ignore[reportUnknownMemberType]
     return [
         f"{'/'.join(str(part) for part in error.path) or '<root>'}: {error.message}"
         for error in sorted(found, key=lambda e: [str(part) for part in e.path])

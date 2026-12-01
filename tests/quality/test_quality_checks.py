@@ -99,31 +99,130 @@ def test_results_filed(conn: psycopg.Connection, tmp_path: Path) -> None:
     assert _eval(conn, "results_filed", meeting, _ctx(tmp_path))[0] == "meets"
 
 
+def _covered(conn: psycopg.Connection, through: date, since: date = date(2026, 1, 1)) -> None:
+    conn.execute(
+        "insert into discovery_coverage (company_id, polled_from, polled_through) "
+        "select id, %s, %s from companies on conflict (company_id) do update "
+        "set polled_from = excluded.polled_from, polled_through = excluded.polled_through",
+        (since, through),
+    )
+
+
+def _add_filing(conn: psycopg.Connection, form: str, accession: str, filed: str) -> None:
+    conn.execute(
+        "insert into filings (accession, company_id, cik, form, filed_at, source_url, stage) "
+        "select %s, id, cik, %s, %s, 'https://www.sec.gov/Archives/q.htm', 'fetched' "
+        "from companies where cik = '0000320193'",
+        (accession, form, filed),
+    )
+
+
+DECISION = (
+    "In light of the vote, the Board determined to hold an advisory vote on executive "
+    "compensation every year.\n"
+)
+
+
+def _frequency_meeting(conn: psycopg.Connection, *, covered: bool = True) -> scope.Meeting:
+    meeting = _seed(conn)
+    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    if covered:
+        _covered(conn, date(2026, 11, 30))
+        conn.execute("update meetings set frequency_searched_through = '2026-11-30'")
+    return meeting
+
+
 def test_frequency_decision_disclosed(conn: psycopg.Connection, tmp_path: Path) -> None:
     meeting = _seed(conn)
     assert _eval(conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path))[0] == (
         "not_applicable"
     )
     conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    _covered(conn, date(2026, 11, 30))
+    conn.execute("update meetings set frequency_searched_through = '2026-11-30'")
     add_8k(conn, "0001140361-26-006577", "2026-02-25")
-    (tmp_path / "text").mkdir(exist_ok=True)
-    text = tmp_path / "text" / "0001140361-26-006577.txt"
+    ctx = _ctx(tmp_path)
+    text = ctx.text_dir / "0001140361-26-006577.txt"
     text.write_text("Item 5.07\nThe vote on frequency was ...\n", encoding="utf-8")
 
-    assert _eval(conn, "frequency_decision_disclosed", meeting,
-                 _ctx(tmp_path, date(2026, 6, 3)))[0] == "unclear"  # fmt: skip
-    assert _eval(conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path)) == (
+    assert _eval(
+        conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path, date(2026, 6, 3))
+    ) == (
+        "unclear",
+        "The limit, 2026-07-24, hasn't passed",
+    )
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "misses"
+    text.write_text("Item 5.07\n" + DECISION, encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "meets"
+
+
+def test_frequency_found_in_a_10q(conn: psycopg.Connection, tmp_path: Path) -> None:
+    meeting = _frequency_meeting(conn)
+    _add_filing(conn, "10-Q", "0000320193-26-000301", "2026-05-01")
+    ctx = _ctx(tmp_path)
+    (ctx.text_dir / "0000320193-26-000301.txt").write_text("Part II, Item 5.\n" + DECISION,
+                                                           encoding="utf-8")  # fmt: skip
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "meets",
+        "Decision on say-on-pay frequency disclosed in 0000320193-26-000301 (2026-05-01)",
+    )
+
+
+def test_frequency_limit_uses_the_proposal_deadline(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    meeting = _frequency_meeting(conn)
+    conn.execute(
+        "update meetings set proposal_deadline = '2026-06-15', "
+        "proposal_deadline_quote = 'by June 15, 2026 for inclusion in our proxy statement'"
+    )
+    _add_filing(conn, "10-Q", "0000320193-26-000301", "2026-05-01")
+    ctx = _ctx(tmp_path)
+    (ctx.text_dir / "0000320193-26-000301.txt").write_text(DECISION, encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
         "misses",
-        "No decision on say-on-pay frequency found in 0001140361-26-006577 (the 8-Ks and 8-K/As "
-        "stored for the 150 days after the 2026-02-24 meeting); 10-Q and 10-K filings were not "
-        "searched",
+        "No decision on say-on-pay frequency found in no filings (the 8-Ks, 8-K/As, 10-Qs, 10-Ks "
+        "and proxies stored for 2026-02-24..2026-04-16, the earlier of 150 days and 60 days "
+        "before the proposal deadline)",
     )
-    text.write_text(
-        "Item 5.07\nIn light of the vote, the Board determined to hold an advisory vote on "
-        "executive compensation every year.\n",
-        encoding="utf-8",
+    _add_filing(conn, "8-K", "0000320193-26-000302", "2026-04-10")
+    (ctx.text_dir / "0000320193-26-000302.txt").write_text(DECISION, encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "meets"
+
+
+def test_frequency_unclear_while_coverage_short(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Review Focus 5: our own search falling short is never a miss.
+    meeting = _frequency_meeting(conn, covered=False)
+    ctx = _ctx(tmp_path)
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "unclear",
+        "Discovery has no record of searching this company",
     )
-    assert _eval(conn, "frequency_decision_disclosed", meeting, _ctx(tmp_path))[0] == "meets"
+    _covered(conn, date(2026, 6, 30))
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "unclear",
+        "Discovery has searched this company only for 2026-01-01..2026-06-30",
+    )
+    _covered(conn, date(2026, 11, 30), since=date(2026, 3, 1))
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "unclear"
+
+
+def test_frequency_miss_lists_every_filing_read_and_the_limit(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    meeting = _frequency_meeting(conn)
+    add_8k(conn, "0001140361-26-006577", "2026-02-25")
+    _add_filing(conn, "10-Q", "0000320193-26-000301", "2026-05-01")
+    _add_filing(conn, "DEF 14A", "0000320193-26-000303", "2026-06-01")
+    ctx = _ctx(tmp_path)
+    for accession in ("0001140361-26-006577", "0000320193-26-000301", "0000320193-26-000303"):
+        (ctx.text_dir / f"{accession}.txt").write_text("Nothing here.\n", encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "misses",
+        "No decision on say-on-pay frequency found in 0001140361-26-006577, "
+        "0000320193-26-000301, 0000320193-26-000303 (the 8-Ks, 8-K/As, 10-Qs, 10-Ks and proxies "
+        "stored for 2026-02-24..2026-07-24, 150 days; no proposal deadline stored)",
+    )
 
 
 def test_vote_required_stated(conn: psycopg.Connection, tmp_path: Path) -> None:
@@ -147,16 +246,91 @@ def test_vote_required_stated(conn: psycopg.Connection, tmp_path: Path) -> None:
     assert _eval(conn, "vote_required_stated", withdrawn, ctx)[0] == "not_applicable"
 
 
-def test_vote_counting_stated(conn: psycopg.Connection, tmp_path: Path) -> None:
+def _procedures(
+    conn: psycopg.Connection, item: scope.Item, abstentions: str | None, broker: str | None,
+    withheld: str | None = None,
+) -> None:  # fmt: skip
+    def quote(effect: str | None) -> str | None:
+        return None if effect in (None, "not_stated") else "As the proxy states."
+
+    conn.execute(
+        "insert into item_vote_procedures (ballot_item_id, abstentions_effect, abstentions_quote, "
+        "broker_non_votes_effect, broker_non_votes_quote, withheld_effect, withheld_quote) "
+        "values (%s, %s, %s, %s, %s, %s, %s)",
+        (item.ballot_item_id, abstentions, quote(abstentions), broker, quote(broker), withheld,
+         quote(withheld)),
+    )  # fmt: skip
+
+
+def test_counting_meets_when_every_applicable_part_is_stated(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [_, proposal] = _items(conn)
+    _procedures(conn, proposal, "counted_against", "no_effect")
+    assert _eval(conn, "vote_counting_stated", proposal, ctx) == (
+        "meets",
+        "Treatment of abstentions and broker non-votes stated for item 2",
+    )
+
+
+def test_counting_misses_names_what_is_missing(conn: psycopg.Connection, tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [_, proposal] = _items(conn)
+    _procedures(conn, proposal, "counted_against", "not_stated")
+    say_on_pay = replace(proposal, number="3", title="Advisory Vote on Executive Compensation")
+    assert _eval(conn, "vote_counting_stated", say_on_pay, ctx) == (
+        "misses",
+        "No treatment of broker non-votes stated for item 3 "
+        "(Advisory Vote on Executive Compensation)",
+    )
+
+
+def test_plurality_election_parts(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Review Focus 2: no abstain option; withheld votes and broker non-votes apply.
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [election, _] = _items(conn)
+    election = replace(election, vote_base="plurality", category="director_election")
+    _procedures(conn, election, None, "no_effect", "no_effect")
+    assert _eval(conn, "vote_counting_stated", election, ctx) == (
+        "meets",
+        "Treatment of broker non-votes and withheld votes stated for item 1",
+    )
+    conn.execute("update item_vote_procedures set withheld_effect = 'not_stated', "
+                 "withheld_quote = null")  # fmt: skip
+    assert _eval(conn, "vote_counting_stated", election, ctx) == (
+        "misses",
+        "No treatment of withheld votes stated for item 1 (Election of Directors)",
+    )
+    # A majority election needs abstentions, which this read left unanswered.
+    majority = replace(election, vote_base="votes_cast")
+    assert _eval(conn, "vote_counting_stated", majority, ctx) == (
+        "unclear",
+        "The voting-procedures read for item 1 doesn't cover abstentions",
+    )
+
+
+def test_routine_broker_not_applicable(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Review Focus 3: brokers may vote on the auditor, quoted.
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [_, item] = _items(conn)
+    auditor = replace(item, category="auditor_ratification")
+    _procedures(conn, auditor, "counted_against", "not_applicable")
+    assert _eval(conn, "vote_counting_stated", auditor, ctx)[0] == "meets"
+
+
+def test_no_read_is_unclear(conn: psycopg.Connection, tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     _seed(conn)
     [item, _] = _items(conn)
-    missing = replace(item, vote_base="votes_cast", abstentions_count_against=None)
-    assert _eval(conn, "vote_counting_stated", missing, ctx)[0] == "misses"
-    assert _eval(conn, "vote_counting_stated", replace(missing, vote_base="plurality"),
-                 ctx)[0] == "meets"  # fmt: skip
-    assert _eval(conn, "vote_counting_stated", replace(missing, abstentions_count_against=False),
-                 ctx)[0] == "meets"  # fmt: skip
+    assert _eval(conn, "vote_counting_stated", item, ctx) == (
+        "unclear",
+        "No voting-procedures read for item 1",
+    )
 
 
 def test_vote_standard_plain(conn: psycopg.Connection, tmp_path: Path) -> None:
@@ -286,8 +460,7 @@ def test_unknown_check_id() -> None:
 def test_director_terms_are_not_a_frequency_decision(
     conn: psycopg.Connection, tmp_path: Path
 ) -> None:
-    meeting = _seed(conn)
-    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    meeting = _frequency_meeting(conn)
     add_8k(conn, "0001104659-26-111970", "2026-02-25")
     (tmp_path / "text").mkdir(exist_ok=True)
     (tmp_path / "text" / "0001104659-26-111970.txt").write_text(
@@ -299,8 +472,7 @@ def test_director_terms_are_not_a_frequency_decision(
 
 
 def test_frequency_evidence_names_what_was_read(conn: psycopg.Connection, tmp_path: Path) -> None:
-    meeting = _seed(conn)
-    conn.execute("update ballot_items set category = 'say_on_pay_frequency' where number = '2'")
+    meeting = _frequency_meeting(conn)
     add_8k(conn, "0001140361-26-006577", "2026-02-25")
     add_8k(conn, "0001140361-26-006578", "2026-03-02")
     ctx = _ctx(tmp_path)
@@ -310,8 +482,8 @@ def test_frequency_evidence_names_what_was_read(conn: psycopg.Connection, tmp_pa
     assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
         "misses",
         "No decision on say-on-pay frequency found in 0001140361-26-006577, "
-        "0001140361-26-006578 (the 8-Ks and 8-K/As stored for the 150 days after the "
-        "2026-02-24 meeting); 10-Q and 10-K filings were not searched",
+        "0001140361-26-006578 (the 8-Ks, 8-K/As, 10-Qs, 10-Ks and proxies stored for "
+        "2026-02-24..2026-07-24, 150 days; no proposal deadline stored)",
     )
 
 
@@ -375,6 +547,19 @@ def test_amendment_dates_in_capitals_and_impossible_dates(
             False,
         ),
         ("the directors, each of whom will hold office until the annual meeting.", False),
+        # Real 2026 8-K: Qualcomm (BR-45; a false miss before "will continue to hold").
+        (
+            "Based on these results, and consistent with the Company’s recommendation and past "
+            "practice, the Company will continue to hold an advisory vote on executive "
+            "compensation annually.",
+            True,
+        ),
+        ("the Company intends to hold say-on-pay votes every year.", True),
+        (
+            "The Company will hold its 2027 annual meeting, at which an advisory vote on "
+            "executive compensation will be held.",
+            False,
+        ),
     ],
 )
 def test_frequency_decision_wording(sentence: str, decided: bool) -> None:
@@ -388,3 +573,56 @@ def test_each_check_has_a_phase() -> None:
         "vote_required_stated", "vote_counting_stated", "vote_standard_plain", "proxy_searchable",
     }  # fmt: skip
     assert all(c.phase in ("proxy", "results") for c in CHECKS)
+
+
+def test_frequency_unclear_until_periodic_reports_searched(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review: company coverage from a run made before the meeting was
+    # stored didn't look for its 10-Qs; only a search for the meeting counts.
+    meeting = _frequency_meeting(conn)
+    ctx = _ctx(tmp_path)
+    conn.execute("update meetings set frequency_searched_through = null")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx) == (
+        "unclear",
+        "Discovery hasn't searched for this meeting's 10-Qs and 10-Ks through 2026-07-24",
+    )
+    conn.execute("update meetings set frequency_searched_through = '2026-07-23'")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "unclear"
+    conn.execute("update meetings set frequency_searched_through = '2026-07-24'")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "misses"
+
+
+def test_frequency_ignores_a_deadline_too_early_to_use(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review: a deadline less 60 days before the meeting can't be right;
+    # the window falls back to 150 days instead of shrinking to one day.
+    meeting = _frequency_meeting(conn)
+    conn.execute(
+        "update meetings set proposal_deadline = '2026-03-01', "
+        "proposal_deadline_quote = 'by March 1, 2026 for inclusion in our proxy statement'"
+    )
+    add_8k(conn, "0001140361-26-006577", "2026-02-27")
+    ctx = _ctx(tmp_path)
+    (ctx.text_dir / "0001140361-26-006577.txt").write_text(DECISION, encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[0] == "meets"
+    (ctx.text_dir / "0001140361-26-006577.txt").write_text("Nothing.\n", encoding="utf-8")
+    assert _eval(conn, "frequency_decision_disclosed", meeting, ctx)[1].endswith(
+        "2026-02-24..2026-07-24, 150 days; the stored proposal deadline less 60 days falls "
+        "before the meeting)"
+    )
+
+
+def test_plurality_withheld_null_is_unclear(conn: psycopg.Connection, tmp_path: Path) -> None:
+    # Final review: a read that gave no withheld answer for an election that
+    # needs one is our gap, not the company's.
+    ctx = _ctx(tmp_path)
+    _seed(conn)
+    [election, _] = _items(conn)
+    election = replace(election, vote_base="plurality", category="director_election")
+    _procedures(conn, election, None, "no_effect", None)
+    assert _eval(conn, "vote_counting_stated", election, ctx) == (
+        "unclear",
+        "The voting-procedures read for item 1 doesn't cover withheld votes",
+    )
