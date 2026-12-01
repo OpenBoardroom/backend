@@ -153,8 +153,9 @@ def _checks(found: list[str]) -> list[CheckResult]:
 
 def _write(
     conn: psycopg.Connection, proxy: Proxy, items: list[dict[str, object]],
-    read: dict[str, Any], run_id: int,
+    read: dict[str, Any], run_id: int, *, keep_deadline: bool = False,
 ) -> None:  # fmt: skip
+    """Store a checked read; with ``keep_deadline``, leave the meeting's deadline as it is."""
     by_number = {str(item["number"]): item for item in items}
     for entry in read["items"]:
         item = by_number[f"{entry['number']}{entry['part']}"]
@@ -179,6 +180,9 @@ def _write(
             "withheld_effect = excluded.withheld_effect, withheld_quote = excluded.withheld_quote",
             values,
         )
+    if keep_deadline:
+        # A deadline that failed its check never replaces a stored, verified one.
+        return
     deadline = read["proposal_deadline"]
     conn.execute(
         "update meetings set proposal_deadline = %s, proposal_deadline_quote = %s "
@@ -197,13 +201,14 @@ def _apply(
     tally: Tally,
 ) -> None:
     items = context.items
-    found = problems(output, _source(text, context), items)
+    rows = context.tables.splitlines()
+    found = problems(output, _source(text, context), items, rows)
     if deadline_only(found):
         # Every item verified; only the deadline failed (often a date stated in a
         # sentence of its own). Store the items; the deadline stays unknown, so
         # the frequency check falls back to 150 days (final review).
         store.insert_check_results(conn, run_id, _checks(found))
-        _write(conn, proxy, items, {**output, "proposal_deadline": None}, run_id)
+        _write(conn, proxy, items, output, run_id, keep_deadline=True)
         tally.add("read", proxy.accession)
         return
     if found:

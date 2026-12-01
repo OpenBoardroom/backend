@@ -34,3 +34,31 @@ def test_a_single_treatment_cell_covers_every_item() -> None:
 def test_other_tables_are_left_out() -> None:
     html = b"<table><tr><td>Revenue</td><td>100</td></tr></table>"
     assert vote_tables(html) == ""
+
+
+def test_carried_cells_stay_on_the_rows_they_cover() -> None:
+    # Final review 2: a short row must still get the merged cells it sits under,
+    # and they must not leak into the next row; colspan keeps columns aligned.
+    html = (
+        b"<table><tr><td>Item</td><td>Abstentions</td><td>Broker non-votes</td></tr>"
+        b"<tr><td>Auditor</td><td>Counted against</td><td rowspan=2>Not applicable</td></tr>"
+        b"<tr><td colspan=2>Say-on-pay advisory vote</td></tr>"
+        b"<tr><td>Proposal</td><td>No effect</td><td>No effect</td></tr></table>"
+    )
+    assert vote_tables(html).splitlines() == [
+        "Item | Abstentions | Broker non-votes",
+        "Auditor | Counted against | Not applicable",
+        "Say-on-pay advisory vote | Not applicable",
+        "Proposal | No effect | No effect",
+    ]
+
+
+def test_tables_of_vote_counts_are_left_out() -> None:
+    # Final review 3: last year's results ("Broker Non-Votes | N/A") aren't treatment.
+    html = (
+        b"<table><tr><td>For</td><td>Against</td><td>Abstain</td><td>Broker Non-Votes</td></tr>"
+        b"<tr><td>2,119,761,224</td><td>159,793,471</td><td>4,867,982</td><td>N/A</td></tr>"
+        b"<tr><td>2,019,761,224</td><td>59,793,471</td><td>3,867,982</td><td>12,345,678</td></tr>"
+        b"</table>"
+    )
+    assert vote_tables(html) == ""

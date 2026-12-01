@@ -353,3 +353,22 @@ def test_vote_tables_are_sent_and_quotable(conn: psycopg.Connection, tmp_path: P
 
     assert result == ProceduresResult(read=1)
     assert INTEL_ROW in recorder.body()["messages"][0]["content"]
+
+
+def test_deadline_only_read_keeps_a_stored_deadline(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    # Final review 7: a verified deadline from an earlier read isn't erased.
+    _setup(conn, tmp_path)
+    conn.execute(
+        "update meetings set proposal_deadline = '2026-12-25', proposal_deadline_quote = %s",
+        (DEADLINE,),
+    )
+    read = _read()
+    read["proposal_deadline"] = {
+        "date": "2026-12-25",
+        "quote": "no later than Friday, December 25, 2026.",
+    }
+    run(conn, mock_client(Recorder(stream_response(_message(read)))), SETTINGS, tmp_path,
+        mode="direct")  # fmt: skip
+    assert _stage_and_deadline(conn) == ("published", "2026-12-25")

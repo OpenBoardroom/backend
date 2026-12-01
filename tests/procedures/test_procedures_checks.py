@@ -150,6 +150,9 @@ NO_BROKER_VOTES = [
     "Proposal Two.",
     "NYSE member brokers who do not receive instructions are expected to be able to vote on this "
     "proposal.",
+    # Linde 2026: a broker as the subject of "entitled to vote" (final review recheck).
+    "your broker is entitled to vote your shares on this proposal if no instructions are "
+    "received from you",
 ]
 BROKERS_CANNOT = (
     "If you do not provide instructions, the organization that holds your shares will not be "
@@ -178,8 +181,8 @@ def test_broker_not_applicable_wordings(quote: str, accepted: bool) -> None:
         ("3. | Ratification of selection of our independent registered public accounting firm | "
          "FOR | This item will be approved if a majority of the votes cast | No effect | "
          "Not Applicable", True),
-        ("Ratification of PwC | FOR, AGAINST or ABSTAIN | Treated as a vote AGAINST the proposal "
-         "| Yes | Not applicable", True),
+        ("2. Ratification of PwC | FOR, AGAINST or ABSTAIN | Treated as a vote AGAINST the "
+         "proposal | Yes | Not applicable", True),
         ("Ratification of PwC | FOR, AGAINST or ABSTAIN | Not applicable | No effect on the "
          "outcome", False),
         ("Not applicable to this proposal because the vote is advisory only", False),
@@ -188,5 +191,46 @@ def test_broker_not_applicable_wordings(quote: str, accepted: bool) -> None:
 def test_table_row_ending_not_applicable(row: str, accepted: bool) -> None:
     read = good()
     read["items"][1]["broker_non_votes"] = _part("not_applicable", row)
-    found = problems(read, PROXY + "\n" + row + "\n", ITEMS)
+    found = problems(read, PROXY + "\n" + row + "\n", ITEMS, [row])
     assert (found == []) is accepted, found
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Brokers do not have discretionary authority to vote on this proposal.",
+        "This is a non-routine matter on which brokers lack discretion to vote.",
+        "Approval requires a majority of the shares present and entitled to vote on the proposal.",
+    ],
+)
+def test_broker_cannot_vote_wordings_fail(quote: str) -> None:
+    # Final review 1: these say brokers can't vote, or nothing about brokers.
+    read = good()
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", quote)
+    assert "item 2: broker_non_votes not_applicable quote doesn't say brokers may vote" in (
+        problems(read, PROXY + "\n" + quote + "\n", ITEMS)
+    )
+
+
+AUDITOR_ROW = "2. Ratification of EY | FOR, AGAINST or ABSTAIN | Counted against | Not applicable"
+OTHER_ROW = "3. Advisory Vote on Executive Compensation | FOR | No effect | No effect"
+
+
+def test_not_applicable_row_must_be_one_row_naming_the_item() -> None:
+    # Final review 3: a row for another item, or a span across two rows, isn't the answer.
+    rows = [AUDITOR_ROW, OTHER_ROW]
+    text = PROXY + "\n" + "\n".join(rows) + "\n"
+    read = good()
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", AUDITOR_ROW)
+    assert problems(read, text, ITEMS, rows) == []
+    read = good()
+    read["items"][2]["broker_non_votes"] = _part("not_applicable", AUDITOR_ROW)
+    assert "item 3: broker_non_votes not_applicable quote doesn't say brokers may vote" in (
+        problems(read, text, ITEMS, rows)
+    )
+    spanning = (
+        "No effect | No effect\n2. Ratification of EY | FOR | Counted against | Not applicable"
+    )
+    read = good()
+    read["items"][1]["broker_non_votes"] = _part("not_applicable", spanning)
+    assert problems(read, PROXY + "\n" + spanning + "\n", ITEMS, spanning.splitlines())

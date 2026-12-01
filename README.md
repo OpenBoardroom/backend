@@ -256,7 +256,7 @@ For a results filing neither path finds, add it by hand: `uv run obr discover --
 
 | Command | What it does |
 |---|---|
-| `uv run obr quality check [--season YYYY]` | Run every check over the season. Run `obr discover` first, so EDGAR item tags are stored |
+| `uv run obr quality check [--season YYYY]` | Run every check over the season. Run `obr discover` first, so EDGAR item tags are stored and each frequency meeting's 10-Q and 10-K search is recorded (without it, frequency results are `unclear`), and `obr procedures` before it, so counting results have a read |
 | `uv run obr quality review [--season YYYY] [--check ID]` | Walk the results waiting for review, upcoming meetings first (soonest first): confirm, dismiss, decide one check for a whole meeting, skip, or quit. A whole-meeting decision lists the results it covers, all with the same outcome as the one shown, and asks before deciding. An `unclear` result can only be dismissed, because its evidence states no shortfall; fix the data and re-run instead. Needs `OBR_REVIEWER`, and every decision needs a reason |
 | `uv run obr quality show TICKER [--season YYYY]` | Print a company's results and their review states |
 | `uv run obr quality report --season YYYY [--by-company]` | Counts per check: subjects, companies, meets, confirmed misses, not applicable, and awaiting review. There is no score or ranking. Upcoming meetings checked on their proxies are listed by name and date. Companies with no meeting to check are listed separately as not checked, with the reason ("no proxy discovered yet" while the season is open) |
