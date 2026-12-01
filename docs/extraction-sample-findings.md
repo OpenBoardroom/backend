@@ -445,3 +445,19 @@ Findings appear here as #42's reviews confirm them. The report pages follow the 
 
   Qualcomm's miss was false: its 8-K says "the Company will continue to hold an advisory vote on executive compensation annually", which the pattern now takes. Berkshire's proxy mentions withheld votes only in its resignation policy; that is a judgment for review.
 - **Awaiting review:** 74 results (previously 86), all 2026. No finding is public.
+
+**2026 review completed (#42, 2026-11-30).** Quinn decided all 74 results then awaiting review: 70 confirmed, 4 dismissed. Each was checked against its filing, and each decision carries its own reason. `obr quality report --season 2026` now shows nothing awaiting review.
+- **70 verified findings at 16 companies:**
+  - Required disclosures:
+    - `frequency_decision_disclosed`: Berkshire. Its 8-K and two 10-Qs before its 5.07(d) limit of 2026-09-15 have no decision.
+    - `vote_required_stated`: Disney item 3.
+    - `vote_counting_stated`: Berkshire and Dell, withheld votes in a plurality election. Six other plurality elections state it (Meta, Palantir, Arista, Comcast, T-Mobile, Oracle). Oracle's proxy, which also has a resignation policy, was the comparison for Berkshire.
+  - Filing practices:
+    - `vote_standard_plain`: Disney item 3; UnitedHealth item 2 ("no minimum approval", while abstentions count against).
+    - `results_tagged`: Salesforce.
+    - `results_standalone`: BNY.
+    - `outcome_stated`: 62 items at 13 companies. The 8-Ks give counts with no outcome in words, often apart from "elected" for directors.
+- **Dismissed:**
+  - AT&T `vote_standard_plain` item 3. Its "choice receiving the greatest number of votes" names a base and threshold, and abstentions aren't counted.
+  - Salesforce items 2 and 3 and IBM item 4 `outcome_stated`. The outcome is stated in words under Item 5.02 of the same 8-K, which reconcile doesn't read. That gap is filed as #49 item 8.
+- None of this is public yet. Findings appear once the report pages exist (#47 and part C).
