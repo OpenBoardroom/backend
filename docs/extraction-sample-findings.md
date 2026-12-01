@@ -429,3 +429,19 @@ The rerun leaves 86 results awaiting review.
 
 Findings appear here as #42's reviews confirm them. The report pages follow the database connection (#47).
 
+
+**Refined checks, 2026 run (BR-45, 2026-11-30).** Spec `2026-11-30-check-refinements-design.md`.
+- **Discovery:** `obr discover --since 2025-07-01 --until 2026-11-30` stored 9 10-Qs for the 5 meetings with a say-on-pay frequency vote (Qualcomm, Berkshire, Uber, ServiceNow, GM). It also stored 32 filings made since the last run, and recorded coverage for 100 companies. `obr fetch`: 41 of 41.
+- **Procedures read:** every one of the 102 published proxies now has a stored read, and 64 or more meetings have a proposal deadline. Cost and versions are in `05-cost-tracking.md`. What the run taught:
+  - **Prompt v1, batched:** 23 of 100 went to review. 17 were the checks' fault (a withheld answer on majority elections; "no broker non-votes are expected" wording), fixed and recovered with `--recheck`.
+  - **The quality check then gave 50 counting misses at 13 companies,** 11 of them proxies that state the treatment in a table. Plain-text conversion keeps a merged cell once: Intel's items 3 to 8 share item 2's cells through `rowspan`, and cells like "No effect." are too short to quote. GE also writes "non‑votes" with a non-breaking hyphen.
+  - **Prompt v2 sends the vote tables rebuilt from the HTML** with merged cells repeated. Re-reading the 19 affected proxies, plus one more check fix (a table row whose broker non-vote cell is "Not applicable"), brought the misses to 2.
+- **`obr quality check --season 2026`:**
+
+  | Check | Before | After |
+  |---|---|---|
+  | `vote_counting_stated` | 532 meets, 13 misses | 543 meets, 2 misses (Berkshire and Dell: a plurality election whose ballot offers "withhold", with no statement of how withheld votes count) |
+  | `frequency_decision_disclosed` | 3 meets, 2 misses | 4 meets, 1 miss (Berkshire, within its 2026-09-15 limit) |
+
+  Qualcomm's miss was false: its 8-K says "the Company will continue to hold an advisory vote on executive compensation annually", which the pattern now takes. Berkshire's proxy mentions withheld votes only in its resignation policy; that is a judgment for review.
+- **Awaiting review:** 74 results (previously 86), all 2026. No finding is public.
