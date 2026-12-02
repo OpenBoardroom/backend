@@ -19,7 +19,7 @@ trap 'docker stop "$CONTAINER" >/dev/null; rm -rf "$SHIM"' EXIT
 until docker exec "$CONTAINER" pg_isready -q -h localhost -p "$PORT"; do sleep 1; done
 # The migrations grant to these roles; `infrastructure` creates them in production.
 docker exec "$CONTAINER" psql -q -h localhost -p "$PORT" -U postgres \
-    -c "create role pipeline_rw; create role web_ro;"
+    -c "create role pipeline_rw; create role web_ro; create role backup_ro;"
 
 printf '#!/bin/sh\nexec docker exec -i %s pg_dump "$@"\n' "$CONTAINER" > "$SHIM/pg_dump"
 chmod +x "$SHIM/pg_dump"

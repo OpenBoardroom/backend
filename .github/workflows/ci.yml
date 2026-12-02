@@ -48,7 +48,7 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           # The migrations grant to these roles; `infrastructure` creates them in production.
-          docker exec "$PG_CONTAINER" psql -q -U postgres -c "create role pipeline_rw; create role web_ro;"
+          docker exec "$PG_CONTAINER" psql -q -U postgres -c "create role pipeline_rw; create role web_ro; create role backup_ro;"
           # pg_dump must match the server's version, so run the service container's own.
           mkdir -p "$RUNNER_TEMP/shim"
           printf '#!/bin/sh\nexec docker exec -i %s pg_dump "$@"\n' "$PG_CONTAINER" > "$RUNNER_TEMP/shim/pg_dump"
