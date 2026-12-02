@@ -66,6 +66,40 @@ Then run the [stages](#stages) from `companies sync` onward. A fresh database ha
 
 **Stop it** with `docker compose stop` (data kept), or wipe it with `docker compose down -v` (deletes the data volume; the roles are created again on the next start).
 
+#### Pausing and resuming local development
+
+Until production exists (#47), the local database is the only copy of the pipeline's work. That includes the review decisions (`disclosure_check_reviews`) and findings, which can't be regenerated. Back it up before pausing, and before anything that could delete the Docker volume (`docker compose down -v`, pruning volumes, resetting Docker).
+
+**Shut down:**
+
+1. Back up the database, with its row counts, outside the repository, so no git cleanup can touch it:
+
+   ```sh
+   mkdir -p ~/openboardroom-backups
+   B=~/openboardroom-backups/openboardroom-$(date +%F)
+   docker compose exec -T postgres pg_dump -U obr_owner -Fc openboardroom > "$B.dump"
+   docker compose exec -T postgres psql -U obr_owner -d openboardroom -At -c "select string_agg(format('%s %s', t, n), E'\n' order by t) from (select table_name t, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', table_name), false, true, '')))[1]::text::bigint n from information_schema.tables where table_schema='public' and table_type='BASE TABLE') s;" > "$B.counts.txt"
+   ```
+
+   `pg_dump` exits non-zero on failure. Check that the `.dump` file isn't empty.
+2. Stop the database, keeping its volume: `docker compose stop`. Don't use `down -v`.
+3. The filing cache (`cache/`, about 0.4 GB) stays on disk and needs no backup. It can be downloaded again from EDGAR, which takes about a minute per season.
+
+**Boot up:**
+
+- **If the volume still exists** (the usual case): `docker compose up -d --wait`. Everything is as you left it.
+- **If the volume is gone,** start a fresh database and restore the latest backup. The roles are created on first start, so the restore brings back the schema, the data and the grants:
+
+  ```sh
+  docker compose up -d --wait
+  B=~/openboardroom-backups/openboardroom-YYYY-MM-DD      # the latest backup
+  docker compose exec -T postgres pg_restore -U obr_owner -d openboardroom --exit-on-error < "$B.dump"
+  ```
+
+  Then compare the counts. Run the same `psql` command as in step 1, writing to `/tmp/restored.counts.txt`, then `diff "$B.counts.txt" /tmp/restored.counts.txt`. No output means every table matches. Don't run dbmate first: the dump already holds the schema and dbmate's own migration table.
+
+This restore was tested on 2026-12-01: every table's count matched, and `web_ro` read all 70 findings through `published_disclosure_findings`.
+
 If uv warns that `VIRTUAL_ENV` doesn't match the project environment, another virtual environment is active in your shell; run `deactivate` (or ignore the warning: uv uses the project's own `.venv`).
 
 For a remote database, create the two roles as a superuser and apply the migrations as the database owner:
