@@ -14,7 +14,11 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "db" / "migrations"
 
 # Test-only credentials for a throwaway container. In production the
 # `infrastructure` repo creates these roles; migrations only grant to them.
-ROLE_PASSWORDS = {"pipeline_rw": "pipeline_rw_test", "web_ro": "web_ro_test"}
+ROLE_PASSWORDS = {
+    "pipeline_rw": "pipeline_rw_test",
+    "web_ro": "web_ro_test",
+    "backup_ro": "backup_ro_test",
+}
 
 Dbmate = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -63,32 +67,37 @@ def dbmate() -> Dbmate:
 
 
 @pytest.fixture(scope="session")
-def pg_url(dbmate: Dbmate) -> Iterator[str]:
-    """Start Postgres 17, create the application roles, and apply all migrations.
+def pg_container() -> Iterator[PostgresContainer]:
+    """The session's Postgres 17 container, for running its own tools (``pg_dump``)."""
+    with PostgresContainer("postgres:17", driver=None) as container:
+        yield container
+
+
+@pytest.fixture(scope="session")
+def pg_url(dbmate: Dbmate, pg_container: PostgresContainer) -> Iterator[str]:
+    """Create the application roles in the session's Postgres 17 and apply all migrations.
 
     Yields:
         A superuser ``postgresql://`` URL for the migrated database.
     """
-    with PostgresContainer("postgres:17", driver=None) as container:
-        raw = container.get_connection_url()
-        parts = conninfo_to_dict(raw)
-        url = with_credentials(
-            raw, str(parts["user"]), str(parts["password"]), str(parts["dbname"])
-        )
-        with psycopg.connect(url, autocommit=True) as admin:
-            for role, password in ROLE_PASSWORDS.items():
-                admin.execute(
-                    sql.SQL("create role {} login password {}").format(
-                        sql.Identifier(role), sql.Literal(password)
-                    )
+    container = pg_container
+    raw = container.get_connection_url()
+    parts = conninfo_to_dict(raw)
+    url = with_credentials(raw, str(parts["user"]), str(parts["password"]), str(parts["dbname"]))
+    with psycopg.connect(url, autocommit=True) as admin:
+        for role, password in ROLE_PASSWORDS.items():
+            admin.execute(
+                sql.SQL("create role {} login password {}").format(
+                    sql.Identifier(role), sql.Literal(password)
                 )
-        dbmate(url, "up")
-        yield url
+            )
+    dbmate(url, "up")
+    yield url
 
 
 @pytest.fixture(scope="session")
 def role_urls(pg_url: str) -> dict[str, str]:
-    """Map each application role (``pipeline_rw``, ``web_ro``) to a URL that logs in as it."""
+    """Map each application role (``pipeline_rw``, ``web_ro``, ``backup_ro``) to its login URL."""
     return {
         role: with_credentials(pg_url, role, password) for role, password in ROLE_PASSWORDS.items()
     }
