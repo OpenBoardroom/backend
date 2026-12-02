@@ -1,5 +1,6 @@
 """Tests for the core schema: vocabularies, uniqueness, and reversible migrations."""
 
+import re
 import subprocess
 import uuid
 from collections.abc import Callable
@@ -264,3 +265,27 @@ def test_vote_result_records_withheld_and_both_outcomes(conn: psycopg.Connection
     assert row == (2, "elected", "elected", "was elected")
     with pytest.raises(psycopg.errors.CheckViolation):
         conn.execute("update vote_results set computed_outcome = 'won'")
+
+
+# --- Portability (BR-47) --------------------------------------------------------------
+
+SCHEMA = Path(__file__).resolve().parents[2] / "db" / "schema.sql"
+
+
+def extensions_in(path: Path) -> list[str]:
+    """The extensions a schema dump creates; production must restore on stock ``postgres:17``."""
+    return re.findall(
+        r"(?im)^CREATE EXTENSION(?: IF NOT EXISTS)? (\S+?)\s*(?:WITH|;)", path.read_text()
+    )
+
+
+def test_schema_uses_no_extensions() -> None:
+    assert extensions_in(SCHEMA) == []
+
+
+def test_extension_check_names_what_it_finds(tmp_path: Path) -> None:
+    planted = tmp_path / "schema.sql"
+    planted.write_text(
+        SCHEMA.read_text() + "\nCREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;\n"
+    )
+    assert extensions_in(planted) == ["pg_trgm"]

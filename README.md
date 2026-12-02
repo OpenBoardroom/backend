@@ -102,11 +102,18 @@ This restore was tested on 2026-12-01: every table's count matched, and `web_ro`
 
 If uv warns that `VIRTUAL_ENV` doesn't match the project environment, another virtual environment is active in your shell; run `deactivate` (or ignore the warning: uv uses the project's own `.venv`).
 
-For a remote database, create the two roles as a superuser and apply the migrations as the database owner:
+#### Production
 
-```sh
-DATABASE_URL=postgres://OWNER:PASSWORD@HOST:5432/DBNAME dbmate --no-dump-schema up
-```
+Production Postgres 17 runs on a managed host chosen to be replaceable (ADR-0005). The backend never names the host; everything connects through standard URLs with `sslmode=require`:
+
+| Variable | Role | Used for |
+|---|---|---|
+| `OBR_DATABASE_URL` | `pipeline_rw` | `obr`, when you run the pipeline against production |
+| `DATABASE_URL` | `obr_owner` | dbmate, for migrations only: `DATABASE_URL=… dbmate --no-dump-schema up` |
+
+- **The roles** (`obr_owner`, `pipeline_rw`, `web_ro`, `backup_ro`) are created on any host by the infrastructure repo's `db/roles.sql`. Migrations grant to them but never create them. Locally, `db/local/roles.sql` creates them.
+- **The URLs and passwords** come from the infrastructure runbooks (`OpenBoardroom/infrastructure`, `docs/runbooks/`), never from git. Quinn adds the two variable names to `.env.example`.
+- **The schema stays portable:** `tests/db/test_schema.py` fails if `db/schema.sql` creates any extension, so a backup restores on the stock `postgres:17` image.
 
 ### Stages
 
