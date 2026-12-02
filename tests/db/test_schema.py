@@ -275,7 +275,7 @@ SCHEMA = Path(__file__).resolve().parents[2] / "db" / "schema.sql"
 def extensions_in(path: Path) -> list[str]:
     """The extensions a schema dump creates; production must restore on stock ``postgres:17``."""
     return re.findall(
-        r"(?im)^CREATE EXTENSION(?: IF NOT EXISTS)? (\S+?)\s*(?:WITH|;)", path.read_text()
+        r'(?im)^\s*CREATE EXTENSION(?:\s+IF NOT EXISTS)?\s+("[^"]+"|[^\s;]+)', path.read_text()
     )
 
 
@@ -289,3 +289,16 @@ def test_extension_check_names_what_it_finds(tmp_path: Path) -> None:
         SCHEMA.read_text() + "\nCREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;\n"
     )
     assert extensions_in(planted) == ["pg_trgm"]
+
+
+@pytest.mark.parametrize(
+    ("line", "name"),
+    [("CREATE EXTENSION hstore CASCADE;", "hstore"),
+     ('CREATE EXTENSION "uuid-ossp";', '"uuid-ossp"'),
+     ("CREATE EXTENSION citext SCHEMA public;", "citext")],
+)  # fmt: skip
+def test_extension_check_fails_closed(tmp_path: Path, line: str, name: str) -> None:
+    # Final review: any form is caught, never passed over.
+    planted = tmp_path / "schema.sql"
+    planted.write_text(line + "\n")
+    assert extensions_in(planted) == [name]

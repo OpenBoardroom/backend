@@ -43,13 +43,29 @@ def test_backup_ro_cannot_write(role_urls: dict[str, str]) -> None:
         backup.execute("insert into companies (cik, ticker, name) values ('1', 'X', 'X Inc.')")
 
 
+def dump_size(
+    pg_container: PostgresContainer, dbname: str, password: str
+) -> tuple[int | None, int]:
+    """Run pg_dump as backup_ro to a file; return pg_dump's own exit code and the file's size."""
+    code, _ = pg_container.exec([
+        "sh", "-c",
+        f"PGPASSWORD='{password}' pg_dump -Fc -h localhost -U backup_ro -d {dbname} -f /tmp/b.dump",
+    ])  # fmt: skip
+    _, size = pg_container.exec(["sh", "-c", "wc -c < /tmp/b.dump 2>/dev/null || echo 0"])
+    assert isinstance(size, bytes)
+    return code, int(size.decode().strip() or 0)
+
+
 def test_pg_dump_as_backup_ro(pg_container: PostgresContainer, pg_url: str) -> None:
     dbname = str(conninfo_to_dict(pg_url)["dbname"])
-    password = ROLE_PASSWORDS["backup_ro"]
-    code, output = pg_container.exec([
-        "sh", "-c",
-        f"PGPASSWORD={password} pg_dump -Fc -h localhost -U backup_ro -d {dbname} | wc -c",
-    ])  # fmt: skip
+    code, size = dump_size(pg_container, dbname, ROLE_PASSWORDS["backup_ro"])
     assert code == 0
-    assert isinstance(output, bytes)
-    assert int(output.decode().strip()) > 1000
+    assert size > 1000
+
+
+def test_pg_dump_failure_is_seen(pg_container: PostgresContainer, pg_url: str) -> None:
+    # Final review: pg_dump's own exit code counts, not a pipe's.
+    dbname = str(conninfo_to_dict(pg_url)["dbname"])
+    del dbname
+    code, _ = dump_size(pg_container, "no_such_database", ROLE_PASSWORDS["backup_ro"])
+    assert code != 0

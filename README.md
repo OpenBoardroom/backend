@@ -111,7 +111,14 @@ Production Postgres 17 runs on a managed host chosen to be replaceable (ADR-0005
 | `OBR_DATABASE_URL` | `pipeline_rw` | `obr`, when you run the pipeline against production |
 | `DATABASE_URL` | `obr_owner` | dbmate, for migrations only: `DATABASE_URL=… dbmate --no-dump-schema up` |
 
-- **The roles** (`obr_owner`, `pipeline_rw`, `web_ro`, `backup_ro`) are created on any host by the infrastructure repo's `db/roles.sql`. Migrations grant to them but never create them. Locally, `db/local/roles.sql` creates them.
+- **The roles** (`obr_owner`, `pipeline_rw`, `web_ro`, `backup_ro`) are created on any host by the infrastructure repo's `db/roles.sql`. Migrations grant to them but never create them.
+  - Locally, Compose's `POSTGRES_USER` creates `obr_owner`, and `db/local/roles.sql` creates the other three when the volume is first created.
+  - **A volume made before `backup_ro` existed** needs it added once, before `dbmate up`:
+
+    ```sh
+    docker compose exec -T postgres psql -U obr_owner -d openboardroom -c "create role backup_ro login password 'backup_ro_local';"
+    ```
+- **Always run migrations as `obr_owner`.** The `backup_ro` grant on future tables follows the role that runs the migration. A table created by another role, such as a host's admin login, wouldn't be readable by backups, and the restore test would fail.
 - **The URLs and passwords** come from the infrastructure runbooks (`OpenBoardroom/infrastructure`, `docs/runbooks/`), never from git. Quinn adds the two variable names to `.env.example`.
 - **The schema stays portable:** `tests/db/test_schema.py` fails if `db/schema.sql` creates any extension, so a backup restores on the stock `postgres:17` image.
 
