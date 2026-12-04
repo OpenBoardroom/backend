@@ -12,7 +12,10 @@
     "record_date",
     "shares_outstanding",
     "date_quote",
-    "source_url"
+    "source_url",
+    "proxy_filed_at",
+    "results_filed_at",
+    "results_amended"
   ],
   "published_ballot_items": [
     "id",
