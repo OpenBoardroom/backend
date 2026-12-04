@@ -996,32 +996,6 @@ CREATE VIEW public.published_item_texts WITH (security_barrier='true') AS
 
 
 --
--- Name: published_meetings; Type: VIEW; Schema: public; Owner: -
---
-
-CREATE VIEW public.published_meetings WITH (security_barrier='true') AS
- SELECT m.id,
-    m.company_id,
-    c.cik,
-    c.ticker,
-    c.name AS company_name,
-    m.kind,
-    m.meeting_date,
-    m.meeting_time,
-    m.format,
-    m.record_date,
-    m.shares_outstanding,
-    m.date_quote,
-    f.source_url
-   FROM ((public.meetings m
-     JOIN public.companies c ON ((c.id = m.company_id)))
-     JOIN public.filings f ON ((f.id = m.proxy_filing_id)))
-  WHERE (EXISTS ( SELECT 1
-           FROM public.ballot_items bi
-          WHERE ((bi.meeting_id = m.id) AND (bi.published_at IS NOT NULL))));
-
-
---
 -- Name: vote_results; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1054,6 +1028,48 @@ CREATE TABLE public.vote_results (
     CONSTRAINT vote_results_votes_two_years_check CHECK ((votes_two_years >= 0)),
     CONSTRAINT vote_results_votes_withheld_check CHECK ((votes_withheld >= 0))
 );
+
+
+--
+-- Name: published_meetings; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.published_meetings WITH (security_barrier='true') AS
+ SELECT m.id,
+    m.company_id,
+    c.cik,
+    c.ticker,
+    c.name AS company_name,
+    m.kind,
+    m.meeting_date,
+    m.meeting_time,
+    m.format,
+    m.record_date,
+    m.shares_outstanding,
+    m.date_quote,
+    f.source_url,
+    f.filed_at AS proxy_filed_at,
+    r.filed_at AS results_filed_at,
+        CASE
+            WHEN (r.filed_at IS NULL) THEN NULL::boolean
+            ELSE ((r.form = '8-K/A'::text) AND (r.filings > 1))
+        END AS results_amended
+   FROM (((public.meetings m
+     JOIN public.companies c ON ((c.id = m.company_id)))
+     JOIN public.filings f ON ((f.id = m.proxy_filing_id)))
+     LEFT JOIN LATERAL ( SELECT (array_agg(rf.filed_at ORDER BY rf.filed_at DESC, rf.id DESC))[1] AS filed_at,
+            (array_agg(rf.form ORDER BY rf.filed_at DESC, rf.id DESC))[1] AS form,
+            count(*) AS filings
+           FROM ( SELECT DISTINCT rf_1.id,
+                    rf_1.filed_at,
+                    rf_1.form
+                   FROM ((public.vote_results vr
+                     JOIN public.ballot_items bi ON ((bi.id = vr.ballot_item_id)))
+                     JOIN public.filings rf_1 ON ((rf_1.id = vr.source_filing_id)))
+                  WHERE ((bi.meeting_id = m.id) AND (vr.published_at IS NOT NULL) AND (bi.published_at IS NOT NULL))) rf) r ON (true))
+  WHERE ((m.meeting_date IS NOT NULL) AND (m.kind IS NOT NULL) AND (EXISTS ( SELECT 1
+           FROM public.ballot_items bi
+          WHERE ((bi.meeting_id = m.id) AND (bi.published_at IS NOT NULL)))));
 
 
 --
@@ -1967,4 +1983,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261130000003'),
     ('20261130000004'),
     ('20261130000005'),
-    ('20261201000001');
+    ('20261201000001'),
+    ('20261204000001');

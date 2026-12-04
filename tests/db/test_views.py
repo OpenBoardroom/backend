@@ -394,8 +394,9 @@ LEAK_PROBES = [
     ("published_ballot_items", "company_name"),
     # filings is joined too, and the hidden filing's CIK appears in no visible row.
     ("published_ballot_items", "filer_cik"),
-    # The view's filter is an exists() on ballot_items, joined after meetings is scanned.
-    ("published_meetings", "date_quote"),
+    # companies is joined, and holds the hidden-only company. (date_quote, on meetings
+    # itself, stopped proving anything once the view also filters meetings' own columns.)
+    ("published_meetings", "company_name"),
     # Only a predicate on a `distinct on` key (ballot_item_id, kind) can be pushed
     # below the distinct and the join to ballot_items, and kind holds no hidden
     # value, so the hidden item's id is the probe.
@@ -460,3 +461,116 @@ def test_leak_probe_fails_without_barrier(
     )
 
     assert _secret(_leaked(admin_conn, view, column), hidden_ids) != []
+
+
+# Meeting filing dates (BR-56): the site orders companies by their latest filing.
+
+
+def _results(
+    conn: psycopg.Connection,
+    item_id: int,
+    *,
+    accession: str,
+    form: str,
+    filed_at: str,
+    published: bool = True,
+) -> None:
+    """File a results filing for ``item_id``'s company and record one result from it."""
+    filing_id = _one(
+        conn,
+        """
+        insert into filings (accession, company_id, cik, form, filed_at, source_url)
+        select %s, m.company_id, f.cik, %s, %s, 'https://www.sec.gov/r.htm'
+        from ballot_items bi
+        join meetings m on m.id = bi.meeting_id
+        join filings f on f.id = m.proxy_filing_id
+        where bi.id = %s
+        returning id
+        """,
+        (accession, form, filed_at, item_id),
+    )
+    # One result per nominee: an item has at most one result per nominee.
+    nominee_id = _one(
+        conn,
+        "insert into nominees (ballot_item_id, name, position) "
+        "select %s, %s, coalesce(max(position), 0) + 1 from nominees where ballot_item_id = %s "
+        "returning id",
+        (item_id, f"Nominee {accession}", item_id),
+    )
+    conn.execute(
+        "insert into vote_results (ballot_item_id, nominee_id, votes_for, source_filing_id, "
+        "published_at) values (%s, %s, 10, %s, %s)",
+        (item_id, nominee_id, filing_id, "2026-03-01T00:00:00Z" if published else None),
+    )
+
+
+def _filing_dates(conn: psycopg.Connection) -> tuple[object, ...]:
+    _as_web_ro(conn)
+    row = conn.execute(
+        "select proxy_filed_at::date::text, results_filed_at::date::text, results_amended "
+        "from published_meetings"
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+def test_meeting_carries_proxy_filed_at(admin_conn: psycopg.Connection) -> None:
+    _item(admin_conn, published=True)
+
+    assert _filing_dates(admin_conn)[0] == "2026-01-08"
+
+
+def test_results_filed_at_is_latest_published_results_filing(
+    admin_conn: psycopg.Connection,
+) -> None:
+    item_id = _item(admin_conn, published=True)
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000001", form="8-K", filed_at="2026-02-26"
+    )
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000002", form="8-K/A", filed_at="2026-03-02"
+    )
+
+    assert _filing_dates(admin_conn)[1:] == ("2026-03-02", True)
+
+
+def test_unpublished_results_do_not_count(admin_conn: psycopg.Connection) -> None:
+    item_id = _item(admin_conn, published=True)
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000001", form="8-K", filed_at="2026-02-26"
+    )
+    _results(
+        admin_conn,
+        item_id,
+        accession="0000000001-26-000002",
+        form="8-K/A",
+        filed_at="2026-03-02",
+        published=False,
+    )
+
+    assert _filing_dates(admin_conn)[1:] == ("2026-02-26", False)
+
+
+def test_first_results_in_an_amendment_is_not_amended(admin_conn: psycopg.Connection) -> None:
+    # BNY filed its first 2026 results inside an 8-K/A amending an unrelated 8-K (#35).
+    item_id = _item(admin_conn, published=True)
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000002", form="8-K/A", filed_at="2026-03-02"
+    )
+
+    assert _filing_dates(admin_conn)[1:] == ("2026-03-02", False)
+
+
+def test_meeting_without_results_has_null_dates(admin_conn: psycopg.Connection) -> None:
+    _item(admin_conn, published=True)
+
+    assert _filing_dates(admin_conn)[1:] == (None, None)
+
+
+def test_undated_meeting_hidden(admin_conn: psycopg.Connection) -> None:
+    # Item addresses include the meeting date, so a meeting without one isn't published.
+    _item(admin_conn, published=True)
+    admin_conn.execute("update meetings set meeting_date = null")
+    _as_web_ro(admin_conn)
+
+    assert _one(admin_conn, "select count(*) from published_meetings") == 0
