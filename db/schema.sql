@@ -1053,16 +1053,19 @@ CREATE VIEW public.published_meetings WITH (security_barrier='true') AS
         CASE
             WHEN (r.filed_at IS NULL) THEN NULL::boolean
             ELSE ((r.form = '8-K/A'::text) AND (r.filings > 1))
-        END AS results_amended
+        END AS results_amended,
+    r.source_url AS results_source_url
    FROM (((public.meetings m
      JOIN public.companies c ON ((c.id = m.company_id)))
      JOIN public.filings f ON ((f.id = m.proxy_filing_id)))
      LEFT JOIN LATERAL ( SELECT (array_agg(rf.filed_at ORDER BY rf.filed_at DESC, rf.id DESC))[1] AS filed_at,
             (array_agg(rf.form ORDER BY rf.filed_at DESC, rf.id DESC))[1] AS form,
+            (array_agg(rf.source_url ORDER BY rf.filed_at DESC, rf.id DESC))[1] AS source_url,
             count(*) AS filings
            FROM ( SELECT DISTINCT rf_1.id,
                     rf_1.filed_at,
-                    rf_1.form
+                    rf_1.form,
+                    rf_1.source_url
                    FROM ((public.vote_results vr
                      JOIN public.ballot_items bi ON ((bi.id = vr.ballot_item_id)))
                      JOIN public.filings rf_1 ON ((rf_1.id = vr.source_filing_id)))
@@ -1984,4 +1987,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261130000004'),
     ('20261130000005'),
     ('20261201000001'),
-    ('20261204000001');
+    ('20261204000001'),
+    ('20261204000002');
