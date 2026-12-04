@@ -574,3 +574,37 @@ def test_undated_meeting_hidden(admin_conn: psycopg.Connection) -> None:
     _as_web_ro(admin_conn)
 
     assert _one(admin_conn, "select count(*) from published_meetings") == 0
+
+
+def test_results_of_unpublished_item_do_not_count(admin_conn: psycopg.Connection) -> None:
+    # A published result on an unpublished item must not move the meeting's date
+    # or mark it amended: that would reveal the hidden item has results.
+    item_id = _item(admin_conn, published=True)
+    hidden_id = _one(
+        admin_conn,
+        """
+        insert into ballot_items (
+            meeting_id, number, title, category, board_recommendation, extraction_run_id
+        )
+        select meeting_id, '2', 'Hidden', 'other', 'for', extraction_run_id
+        from ballot_items where id = %s
+        returning id
+        """,
+        (item_id,),
+    )
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000001", form="8-K", filed_at="2026-02-26"
+    )
+    _results(
+        admin_conn, hidden_id, accession="0000000001-26-000002", form="8-K/A", filed_at="2026-03-02"
+    )
+
+    assert _filing_dates(admin_conn)[1:] == ("2026-02-26", False)
+
+
+def test_meeting_without_kind_hidden(admin_conn: psycopg.Connection) -> None:
+    _item(admin_conn, published=True)
+    admin_conn.execute("update meetings set kind = null")
+    _as_web_ro(admin_conn)
+
+    assert _one(admin_conn, "select count(*) from published_meetings") == 0
