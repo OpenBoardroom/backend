@@ -480,14 +480,14 @@ def _results(
         conn,
         """
         insert into filings (accession, company_id, cik, form, filed_at, source_url)
-        select %s, m.company_id, f.cik, %s, %s, 'https://www.sec.gov/r.htm'
+        select %s, m.company_id, f.cik, %s, %s, 'https://www.sec.gov/' || %s || '.htm'
         from ballot_items bi
         join meetings m on m.id = bi.meeting_id
         join filings f on f.id = m.proxy_filing_id
         where bi.id = %s
         returning id
         """,
-        (accession, form, filed_at, item_id),
+        (accession, form, filed_at, accession, item_id),
     )
     # One result per nominee: an item has at most one result per nominee.
     nominee_id = _one(
@@ -565,6 +565,37 @@ def test_meeting_without_results_has_null_dates(admin_conn: psycopg.Connection) 
     _item(admin_conn, published=True)
 
     assert _filing_dates(admin_conn)[1:] == (None, None)
+    assert _results_url(admin_conn) is None
+
+
+def _results_url(conn: psycopg.Connection) -> object:
+    _as_web_ro(conn)
+    row = conn.execute("select results_source_url from published_meetings").fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_results_source_url_is_latest_published_results_filing(
+    admin_conn: psycopg.Connection,
+) -> None:
+    # The company page links the latest report: an 8-K/A amending the 8-K (BR-56).
+    item_id = _item(admin_conn, published=True)
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000001", form="8-K", filed_at="2026-02-26"
+    )
+    _results(
+        admin_conn, item_id, accession="0000000001-26-000002", form="8-K/A", filed_at="2026-03-02"
+    )
+    _results(
+        admin_conn,
+        item_id,
+        accession="0000000001-26-000003",
+        form="8-K/A",
+        filed_at="2026-03-09",
+        published=False,
+    )
+
+    assert _results_url(admin_conn) == "https://www.sec.gov/0000000001-26-000002.htm"
 
 
 def test_undated_meeting_hidden(admin_conn: psycopg.Connection) -> None:

@@ -15,7 +15,8 @@
     "source_url",
     "proxy_filed_at",
     "results_filed_at",
-    "results_amended"
+    "results_amended",
+    "results_source_url"
   ],
   "published_ballot_items": [
     "id",
