@@ -26,6 +26,17 @@ _KIND_LABELS = {"summary": "Summary", "proponent_argument": "Proponent argument"
                 "board_argument": "Board argument"}  # fmt: skip
 
 
+_KEYS = (
+    '<aside id="keys" hidden><h2>Shortcuts</h2><dl>'
+    "<dt>j</dt><dd>skip to the next</dd><dt>k</dt><dd>previous item</dd>"
+    "<dt>1–3</dt><dd>focus a text</dd><dt>a</dt><dd>approve the focused text</dd>"
+    "<dt>A</dt><dd>approve the whole item</dd><dt>e</dt><dd>edit the focused text</dd>"
+    "<dt>r</dt><dd>reject the focused text (type a reason)</dd><dt>f</dt><dd>fix a fact</dd>"
+    "<dt>Esc</dt><dd>leave a field</dd><dt>Ctrl/⌘+Enter</dt><dd>submit the form</dd>"
+    "<dt>?</dt><dd>show or hide this list</dd></dl></aside>"
+)
+
+
 def esc(value: object) -> str:
     """Escape any value for HTML text or a quoted attribute."""
     return html.escape(str(value), quote=True)
@@ -54,8 +65,9 @@ def shell(title: str, main: str, frame: Frame) -> str:
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         f"<title>{esc(title)} · review</title>"
-        '<link rel=stylesheet href="/review.css"></head><body>'
-        f"{_sidebar(frame)}<main>{error}{main}</main></body></html>"
+        '<link rel=stylesheet href="/review.css">'
+        '<script src="/shortcuts.js" defer></script></head><body>'
+        f"{_sidebar(frame)}<main>{error}{main}</main>{_KEYS}</body></html>"
     )
 
 

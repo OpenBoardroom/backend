@@ -163,6 +163,8 @@ def _asset(name: str, content_type: str) -> Response:
 def _get(conn: psycopg.Connection, app: App, path: str, query: Mapping[str, list[str]]) -> Response:
     if path == "/review.css":
         return _asset("review.css", "text/css; charset=utf-8")
+    if path == "/shortcuts.js":
+        return _asset("shortcuts.js", "text/javascript; charset=utf-8")
     if path == "/":
         return _go(conn, app, walk.next_after(conn, None))
     if path == "/regenerate":

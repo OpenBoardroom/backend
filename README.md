@@ -225,6 +225,12 @@ A typical pass:
 4. `uv run obr review next` again for the rewritten texts.
 5. `uv run obr publish` again for filings you cleared, so their facts go public.
 
+To do the same pass in a browser, run `uv run obr review serve` (optional `--port`, default 8790) and open the address it prints.
+- **What it shows:** one item at a time, with its facts and source quotes next to its texts. After each decision the next item opens. Its sidebar lists the queue, and links to regenerate and publish, each behind a confirmation page.
+- **What you can do there:** everything `obr review next` does. It edits only texts that are still open: correct an approved text with `obr review edit`.
+- **Shortcuts:** press `?` for the list.
+- **Access:** it listens on `127.0.0.1` only, and refuses requests from other host names or other sites. Regenerate is available only when `ANTHROPIC_API_KEY` is set.
+
 | Command | What it does |
 |---|---|
 | `uv run obr review queue` | List filings waiting for review, oldest filing first: `in_review` filings, and filings with pending texts, texts to write by hand, or pending changes from supplements |
