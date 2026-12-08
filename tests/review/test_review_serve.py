@@ -1,6 +1,7 @@
 """Tests for `obr review serve` and the dashboard's shortcuts script (BR-71)."""
 
 import http.client
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from review_seed import seed_filing
 from review_web_client import app, get, text
 
 from openboardroom.cli import main
+from openboardroom.config import ConfigError
 from openboardroom.pipeline.regenerate import RegenerateResult
 from openboardroom.review import serve
 
@@ -180,3 +182,52 @@ def test_cli_serve_prints_its_address_and_stops_on_ctrl_c(
 
     assert main(["review", "serve", "--port", "0"]) == 0
     assert "Reviewing as quinn at http://127.0.0.1:" in capsys.readouterr().out
+
+
+def test_an_idle_connection_does_not_block_other_requests(running: serve.Server) -> None:
+    port = running.server_address[1]
+    # Browsers open connections ahead of time and may send nothing on them.
+    idle = socket.create_connection(("127.0.0.1", port))
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/review.css", timeout=3) as css:
+            assert css.status == 200
+    finally:
+        idle.close()
+
+
+@pytest.mark.parametrize("length", ["-1", "x"])
+def test_a_bad_content_length_is_400(running: serve.Server, length: str) -> None:
+    port = running.server_address[1]
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    client.putrequest("POST", "/publish")
+    client.putheader("Origin", f"http://127.0.0.1:{port}")
+    client.putheader("Content-Length", length)
+    client.endheaders()
+    assert client.getresponse().status == 400
+    client.close()
+
+
+def test_an_unexpected_error_is_a_500_page_not_an_empty_response(
+    conn: psycopg.Connection,
+) -> None:
+    def broken(c: psycopg.Connection, limit: int) -> RegenerateResult:
+        raise ConfigError("OBR_EXTRACT_EFFORT must be one of low, medium, high")
+
+    server = serve.make_server(conn, app(port=0, regenerate=broken))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/regenerate",
+            data=b"token=test-token&limit=1",
+            headers={"Origin": f"http://127.0.0.1:{port}"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as failed:
+            urllib.request.urlopen(request, timeout=3)
+        assert failed.value.code == 500
+        assert "OBR_EXTRACT_EFFORT" in failed.value.read().decode()
+        assert failed.value.headers["X-Frame-Options"] == "DENY"
+    finally:
+        server.shutdown()
+        server.server_close()

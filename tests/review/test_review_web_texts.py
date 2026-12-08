@@ -206,3 +206,9 @@ def test_decision_without_a_position_returns_home(conn: psycopg.Connection) -> N
     item = seed_filing(conn, ACC).item_ids[1]
     summary, _ = _texts(conn, item)["summary"]
     assert location(post(conn, f"/text/{summary}/approve")) == "/"
+
+
+def test_approve_item_ignores_non_ascii_digits(conn: psycopg.Connection) -> None:
+    item = seed_filing(conn, ACC).item_ids[1]
+    response = post(conn, f"/item/{item}/approve", {"at": _at(item), "texts": ["²"]})
+    assert error_of(response) == "no texts to approve"

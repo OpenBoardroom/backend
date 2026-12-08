@@ -7,7 +7,7 @@ from typing import Any
 import psycopg
 from llm_replay import Recorder, mock_client, stream_response
 from review_seed import SETTINGS, seed_filing
-from review_web_client import app, get, post, text
+from review_web_client import app, get, location, post, text
 
 from openboardroom.pipeline.regenerate import RegenerateResult, regenerate
 from openboardroom.review import store
@@ -76,10 +76,11 @@ def test_regenerate_post_runs_with_limit(conn: psycopg.Connection, tmp_path: Pat
 
     response = post(conn, "/regenerate", {"limit": "3"}, application=app(regenerate=runner))
 
-    assert response.status == 200
     assert seen == [3]
-    page = text(response)
+    # Redirected, so reloading the result can't run (and pay for) the batch again.
+    page = text(get(conn, location(response), application=app(regenerate=runner)))
     assert "1 filings, 1 texts, 0 failed" in page
+    assert seen == [3]
 
 
 def test_regenerate_without_key_says_so_and_post_is_refused(conn: psycopg.Connection) -> None:
@@ -100,7 +101,7 @@ def test_regenerate_rejects_a_bad_limit(conn: psycopg.Connection) -> None:
         calls.append(limit)
         return RegenerateResult(0, 0, [])
 
-    for bad in ("0", "-1", "x", ""):
+    for bad in ("0", "-1", "x", "", "²"):
         response = post(conn, "/regenerate", {"limit": bad}, application=app(regenerate=runner))
         assert response.status == 400
     assert calls == []
@@ -116,8 +117,7 @@ def test_publish_page_counts_checked_proxies_and_post_publishes(conn: psycopg.Co
 
     response = post(conn, "/publish", {})
 
-    assert response.status == 200
-    assert "1 filings, 2 items, 0 results" in text(response)
+    assert "1 filings, 2 items, 0 results" in text(get(conn, location(response)))
     stages = conn.execute("select accession, stage from filings order by accession").fetchall()
     assert stages == [(ACC, "published"), (OTHER, "in_review")]
 
@@ -135,3 +135,14 @@ def test_get_of_regenerate_or_publish_writes_nothing(conn: psycopg.Connection) -
 
     assert calls == []
     assert conn.execute("select stage from filings").fetchone() == ("checked",)
+
+
+def test_regenerate_result_lists_failures(conn: psycopg.Connection) -> None:
+    def runner(c: psycopg.Connection, limit: int) -> RegenerateResult:
+        return RegenerateResult(1, 0, ["0000320193-26-000001: <refused>"])
+
+    response = post(conn, "/regenerate", {"limit": "1"}, application=app(regenerate=runner))
+    page = text(get(conn, location(response), application=app(regenerate=runner)))
+
+    assert "1 filings, 0 texts, 1 failed" in page
+    assert "0000320193-26-000001: &lt;refused&gt;" in page

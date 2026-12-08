@@ -171,6 +171,11 @@ def _get(conn: psycopg.Connection, app: App, path: str, query: Mapping[str, list
         return _respond(200, _regenerate_page(conn, app))
     if path == "/publish":
         return _respond(200, _publish_page(conn, app))
+    if path in ("/regenerate/done", "/publish/done"):
+        title = "Regenerated" if path.startswith("/regenerate") else "Published"
+        frame = Frame(store.queue(conn), app.token)
+        page = pages.result_page(title, _field(query, "summary"), query.get("failed", []), frame)
+        return _respond(200, page)
     if path == "/next":
         return _go(conn, app, walk.next_after(conn, walk.parse(_field(query, "after"))))
     if path.startswith("/filing/") and path.count("/") == 2:
@@ -264,7 +269,7 @@ def _edit(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) 
 def _approve_item(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) -> object:
     """Approve exactly the texts the page displayed, all or none."""
     item_id = int(match[1])
-    ids = [int(v) for v in form.get("texts", []) if v.isdigit()]
+    ids = [int(v) for v in form.get("texts", []) if v.isascii() and v.isdecimal()]
     if not ids:
         raise store.ReviewError("no texts to approve")
     with conn.transaction():
@@ -324,21 +329,24 @@ def _publish_page(conn: psycopg.Connection, app: App) -> str:
 
 def _run_regenerate(conn: psycopg.Connection, app: App, form: Form) -> Response:
     raw = _field(form, "limit")
-    if app.regenerate is None or not raw.isdigit() or int(raw) < 1:
+    if app.regenerate is None or not raw.isdecimal() or not raw.isascii() or int(raw) < 1:
         frame = Frame(store.queue(conn), app.token)
         message = _NO_KEY if app.regenerate is None else "The limit must be a whole number from 1."
         return _respond(400, pages.message_page("Regenerate rejected texts", message, frame))
     result = app.regenerate(conn, int(raw))
-    frame = Frame(store.queue(conn), app.token)
     summary = f"{result.filings} filings, {result.texts} texts, {len(result.failed)} failed"
-    return _respond(200, pages.result_page("Regenerated", summary, result.failed, frame))
+    # Redirect to the result, so reloading it can't run (and pay for) the batch again.
+    shown = [("summary", summary), *(("failed", f) for f in result.failed[:_FAILURES_SHOWN])]
+    return _redirect(f"/regenerate/done?{urlencode(shown)}")
+
+
+_FAILURES_SHOWN = 50
 
 
 def _run_publish(conn: psycopg.Connection, app: App) -> Response:
     result = publish_stage.publish(conn, app.now())
-    frame = Frame(store.queue(conn), app.token)
     summary = f"{result.filings} filings, {result.items} items, {result.results} results"
-    return _respond(200, pages.result_page("Published", summary, [], frame))
+    return _redirect(f"/publish/done?{urlencode({'summary': summary})}")
 
 
 def _post(conn: psycopg.Connection, app: App, path: str, form: Form) -> Response:

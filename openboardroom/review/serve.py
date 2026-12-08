@@ -10,10 +10,11 @@ import argparse
 import os
 import secrets
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 from urllib.parse import parse_qs
 
@@ -28,19 +29,27 @@ from openboardroom.config import (
 )
 from openboardroom.pipeline import regenerate as regenerate_stage
 from openboardroom.pipeline.regenerate import RegenerateResult
-from openboardroom.review.web import App, Request, Response, handle
+from openboardroom.review.web import SECURITY_HEADERS, App, Request, Response, handle
 
 DEFAULT_PORT = 8790
 _MAX_BODY = 1_000_000  # bytes; an edited text is far smaller
 
 
-class Server(HTTPServer):
-    """An HTTP server holding the dashboard's connection and settings."""
+class Server(ThreadingHTTPServer):
+    """An HTTP server holding the dashboard's connection and settings.
+
+    Each connection gets a thread, so a connection a browser opens ahead of
+    time and leaves idle can't block the page. Requests still use the one
+    database connection one at a time, under ``lock``.
+    """
+
+    daemon_threads = True
 
     def __init__(self, conn: psycopg.Connection, app: App) -> None:
         """Bind 127.0.0.1 on ``app.port``; the connection serves every request."""
         super().__init__(("127.0.0.1", app.port), _Handler)
         self.conn = conn
+        self.lock = threading.Lock()
         # Port 0 asks for a free port; the guard must check the one we got.
         self.app = replace(app, port=self.server_address[1])
 
@@ -50,9 +59,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer("GET", {})
 
     def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.headers.get("Content-Length") or "0"
+        length = int(raw) if raw.isascii() and raw.isdecimal() else -1
+        if length < 0:
+            self._send(_plain(400, "Bad Content-Length"))
+            return
         if length > _MAX_BODY:
-            self._send(Response(413, {"Content-Type": "text/plain"}, b"Too large"))
+            self._send(_plain(413, "Too large"))
             return
         body = self.rfile.read(length).decode("utf-8", errors="replace")
         self._answer("POST", parse_qs(body, keep_blank_values=True))
@@ -62,10 +75,10 @@ class _Handler(BaseHTTPRequestHandler):
         request = Request(method, self.path, headers, form)
         server = cast(Server, self.server)
         try:
-            response = handle(server.conn, server.app, request)
-        except psycopg.Error as error:
-            response = Response(500, {"Content-Type": "text/plain; charset=utf-8"},
-                                f"Database error: {error}".encode())  # fmt: skip
+            with server.lock:
+                response = handle(server.conn, server.app, request)
+        except Exception as error:  # noqa: BLE001 - show the reviewer what failed, never a blank page
+            response = _plain(500, f"Error: {type(error).__name__}: {error}")
         self._send(response)
 
     def _send(self, response: Response) -> None:
@@ -75,6 +88,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(response.body)))
         self.end_headers()
         self.wfile.write(response.body)
+
+
+def _plain(status: int, message: str) -> Response:
+    headers = {**SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8"}
+    return Response(status, headers, message.encode("utf-8"))
 
 
 def make_server(conn: psycopg.Connection, app: App) -> Server:
