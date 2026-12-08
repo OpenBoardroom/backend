@@ -3,8 +3,10 @@
 import psycopg
 import pytest
 from review_seed import seed_filing
-from review_web_client import HOST, get, location, post, text
+from review_web_client import HOST, app, get, location, post, text
 from review_web_seed import approve_all
+
+from openboardroom.review.web import Request, handle
 
 ACC = "0000320193-26-000001"
 CSP = (
@@ -180,3 +182,16 @@ def test_stylesheet_is_served(conn: psycopg.Connection) -> None:
     response = get(conn, "/review.css")
     assert response.status == 200
     assert response.headers["Content-Type"].startswith("text/css")
+
+
+def test_other_methods_are_405(conn: psycopg.Connection) -> None:
+    response = handle(conn, app(), Request("PUT", "/", {"host": HOST}, {}))
+    assert response.status == 405
+
+
+def test_item_page_lists_co_filers(conn: psycopg.Connection) -> None:
+    item = seed_filing(conn, ACC).item_ids[1]
+    conn.execute(
+        "update ballot_items set co_filers = array['B Trust', 'C Plan'] where id = %s", (item,)
+    )
+    assert "B Trust; C Plan" in text(get(conn, f"/filing/{ACC}/item/{item}"))

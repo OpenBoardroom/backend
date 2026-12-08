@@ -194,3 +194,15 @@ def test_reviewer_form_field_is_ignored(conn: psycopg.Connection) -> None:
     post(conn, f"/text/{summary}/approve", {"at": _at(item), "reviewer": "mallory"})
 
     assert _reviews(conn) == [("approve", REVIEWER)]
+
+
+def test_approve_item_with_no_texts_says_so(conn: psycopg.Connection) -> None:
+    item = seed_filing(conn, ACC).item_ids[1]
+    response = post(conn, f"/item/{item}/approve", {"at": _at(item)})
+    assert error_of(response) == "no texts to approve"
+
+
+def test_decision_without_a_position_returns_home(conn: psycopg.Connection) -> None:
+    item = seed_filing(conn, ACC).item_ids[1]
+    summary, _ = _texts(conn, item)["summary"]
+    assert location(post(conn, f"/text/{summary}/approve")) == "/"

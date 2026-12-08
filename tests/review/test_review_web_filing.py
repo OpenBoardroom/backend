@@ -1,7 +1,11 @@
 """Tests for fact fixes, supplement changes and filing decisions from the dashboard (BR-71)."""
 
+import json
+
 import psycopg
-from review_seed import seed_filing
+from results_fixtures import ACCESSION as RESULTS
+from results_fixtures import apple, seed_apple
+from review_seed import add_8k, seed_filing
 from review_web_client import REVIEWER, error_of, get, location, post, text
 from review_web_seed import add_nominee_change, approve_all
 
@@ -140,3 +144,29 @@ def test_clear_needs_reason(conn: psycopg.Connection) -> None:
 
     assert error_of(response)
     assert _stage(conn, ACC) == "in_review"
+
+
+def test_an_8k_in_review_opens_on_its_decide_page_with_the_results_read(
+    conn: psycopg.Connection,
+) -> None:
+    seed_apple(conn)
+    filing_id = add_8k(conn, RESULTS, "2026-02-24", stage="in_review")
+    run = conn.execute(
+        "insert into extraction_runs (filing_id, kind, status, output, prompt_version) "
+        "values (%s, 'reconcile', 'succeeded', %s, '1') returning id",
+        (filing_id, json.dumps(apple())),
+    ).fetchone()
+    assert run is not None
+    conn.execute(
+        "insert into check_results (extraction_run_id, check_name, passed, detail) "
+        "values (%s, 'consistency', false, 'item 1: x')",
+        (run[0],),
+    )
+
+    assert location(get(conn, f"/filing/{RESULTS}")) == f"/filing/{RESULTS}/decide"
+    page = text(get(conn, f"/filing/{RESULTS}/decide"))
+
+    assert "No meeting." in page
+    assert "Results read from the 8-K (meeting 2026-02-24):" in page
+    assert "consistency: item 1: x" in page
+    assert f'action="/filing/{RESULTS}/clear"' in page

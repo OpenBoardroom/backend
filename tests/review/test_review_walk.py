@@ -89,3 +89,9 @@ def test_parse_round_trips_and_rejects_junk() -> None:
         assert walk.parse(position.path()) == position
     for junk in ("/filing/x/item/abc", "/etc", "/filing//changes", "/filing/a/b/c/d", ""):
         assert walk.parse(junk) is None
+
+
+def test_next_after_an_unknown_filing_starts_at_the_queue(conn: psycopg.Connection) -> None:
+    seeded = seed_filing(conn, OLD)
+    unknown = Position("0000000000-00-000000", "decide")
+    assert walk.next_after(conn, unknown) == Position(OLD, "item", seeded.item_ids[0])
