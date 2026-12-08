@@ -15,7 +15,7 @@ from openboardroom.config import (
     review_settings_from_env,
 )
 from openboardroom.pipeline import regenerate as regenerate_stage
-from openboardroom.review import render, session, store
+from openboardroom.review import render, serve, session, store
 from openboardroom.review.store import ReviewError
 
 Action = Callable[[psycopg.Connection, argparse.Namespace, str], int]
@@ -141,6 +141,11 @@ def register(subparsers: SubParsers) -> None:
     requeue = add("requeue", "Send a filing back to extraction.", _DECISIONS["requeue"])
     for sub in (clear, requeue):
         sub.add_argument("accession")
+    serve_cmd = commands.add_parser(
+        "serve", help="Review in a browser on this machine (http://127.0.0.1:PORT/)."
+    )
+    serve_cmd.add_argument("--port", type=int, default=serve.DEFAULT_PORT)
+    serve_cmd.set_defaults(func=serve.run)
     regenerate = add("regenerate", "Rewrite rejected texts with Claude (costs money).", _regenerate)
     regenerate.add_argument("--limit", type=int, help="At most this many filings.")
     apply_change = add(
