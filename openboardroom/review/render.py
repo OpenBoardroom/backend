@@ -134,7 +134,7 @@ def _count_line(label: str, entry: dict[str, Any]) -> str:
     return f"  {label}: {outcome}" + (f" · {counts}" if counts else "")
 
 
-def _results(read: dict[str, Any]) -> list[str]:
+def results(read: dict[str, Any]) -> list[str]:
     """An 8-K's results read, item by item and nominee by nominee."""
     lines = [f"Results read from the 8-K (meeting {read.get('meeting_date')}):"]
     for item in read.get("items", []):
@@ -175,7 +175,7 @@ def filing(view: FilingView) -> str:
     for each in view.items:
         lines += ["", item(each, view.source_url)]
     if view.results is not None:
-        lines += ["", *_results(view.results)]
+        lines += ["", *results(view.results)]
     if view.changes:
         lines += ["", "Pending changes from supplements:"]
         lines += [change(each) for each in view.changes]
