@@ -68,7 +68,7 @@ Then run the [stages](#stages) from `companies sync` onward. A fresh database ha
 
 #### Pausing and resuming local development
 
-Until production exists (#47), the local database is the only copy of the pipeline's work. That includes the review decisions (`disclosure_check_reviews`) and findings, which can't be regenerated. Back it up before pausing, and before anything that could delete the Docker volume (`docker compose down -v`, pruning volumes, resetting Docker).
+Production (#47) now holds the pipeline's work and the review decisions, and is backed up nightly (see the infrastructure runbooks). The local database is for development and tests, but it may still hold work you haven't run against production. Back it up before pausing, and before anything that could delete the Docker volume (`docker compose down -v`, pruning volumes, resetting Docker).
 
 **Shut down:**
 
@@ -225,7 +225,7 @@ A typical pass:
 4. `uv run obr review next` again for the rewritten texts.
 5. `uv run obr publish` again for filings you cleared, so their facts go public.
 
-To do the same pass in a browser, run `uv run obr review serve` (optional `--port`, default 8790) and open the address it prints.
+To do the same pass in a browser, run `uv run obr review serve` (optional `--port`, default 8790) and open the address it prints. [Running the review dashboard](#running-the-review-dashboard) covers setup, starting and stopping it.
 - **What it shows:** one item at a time, with its facts and source quotes next to its texts. After each decision the next item opens. Its sidebar lists the queue, and links to regenerate and publish, each behind a confirmation page.
 - **What you can do there:** everything `obr review next` does. It edits only texts that are still open: correct an approved text with `obr review edit`.
 - **Shortcuts:** press `?` for the list.
@@ -249,6 +249,52 @@ To do the same pass in a browser, run `uv run obr review serve` (optional `--por
 A change to a public value writes a correction record, which the public correction log shows: a fact fix on a published item, an edit of an approved text on a published item, approving a new version that replaces a public text, an applied change from a supplement, or an automatic withdrawal or recommendation change on a published item.
 
 A supplement in review has written none of its changes. Requeue it to read it again (for example, after a quote typo), or clear it to discard its changes, for one that truly changes nothing. A supplement whose changes were already recorded can't be requeued; decide its changes instead. A rejected change is not proposed again when a supplement is re-read.
+
+#### Running the review dashboard
+
+The dashboard runs on your laptop and writes straight to whichever database `OBR_DATABASE_URL` names. Review against **production**: its decisions are the ones the site shows. The local database is for development and tests. A decision made there never reaches the site.
+
+**Set up (once per laptop):**
+
+1. `uv sync` in this repo.
+2. In `backend/.env` (git ignores it; `.env.example` lists the names):
+   - `OBR_DATABASE_URL`: production, as `pipeline_rw`, with `sslmode=require`. The URL comes from the infrastructure runbooks (`docs/runbooks/setup-database.md`, step 5), never from git.
+   - `OBR_REVIEWER`: your name, in double quotes if it has a space (`OBR_REVIEWER="Ada Lovelace"`). It is recorded on every decision, and the page can't change it. Without the quotes uv can't read the line, warns `Failed to parse environment file`, and drops the setting.
+3. Keep `ANTHROPIC_API_KEY` out of `.env`. Only regenerate needs it (see step 2 below).
+
+Docker isn't needed to review production.
+
+**Start:**
+
+1. From `backend/`:
+
+   ```sh
+   uv run --env-file .env obr review serve
+   ```
+
+   `--env-file` loads `.env` for this one command, so nothing stays in your shell. The command prints `Reviewing as <name> at http://127.0.0.1:8790/`; open that address. Check the name. A missing setting prints `review: …` and exits instead.
+2. **To allow regenerate** (it costs money, one model call per filing), pass the key for this run only, as for `extract`:
+
+   ```sh
+   ANTHROPIC_API_KEY="$(security find-generic-password -s <keychain-item> -w)" uv run --env-file .env obr review serve
+   ```
+
+   Without the key, regenerate says it's unavailable, and every other page works.
+3. If port 8790 is taken (for example, by a dashboard still running in another terminal), stop that one, or pass `--port 8791`.
+
+Every decision is saved when you make it, so there's nothing to save before you stop. To check what's left, open the dashboard's start page ("The queue is empty." when you're done) or run `uv run --env-file .env obr review queue`. Facts of filings you cleared go public on the next `uv run --env-file .env obr publish`, or from the dashboard's Publish page.
+
+**Stop:**
+
+1. Press Ctrl-C in the terminal running `obr review serve`. It closes its database connection and exits.
+2. Close the browser tab. Its form token was made when the server started, so a stale tab can't submit to a later run: reload it after you restart.
+3. Nothing else is left running when you review production. If you started the local database for development, stop it with `docker compose stop`, which keeps its data. Never use `docker compose down -v`; see [Pausing and resuming local development](#pausing-and-resuming-local-development).
+
+**To try it on the local database instead** (development only), start it as in [Database](#database), then point this one run at it:
+
+```sh
+OBR_DATABASE_URL="postgres://pipeline_rw:pipeline_rw_local@127.0.0.1:5432/openboardroom?sslmode=disable" OBR_REVIEWER="<your name>" uv run obr review serve
+```
 
 ### Discovery notices
 
