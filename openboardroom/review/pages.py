@@ -216,3 +216,45 @@ def _results(view: store.FilingView) -> str:
 def message_page(title: str, message: str, frame: Frame, *, status_line: str = "") -> str:
     """A page with a heading and one message."""
     return shell(title, f"<h1>{esc(title)}</h1><p>{esc(message)}</p>{status_line}", frame)
+
+
+def text_actions(text: store.TextView, frame: Frame) -> str:
+    """The forms for one text: approve and reject when pending, edit when open."""
+    if text.review_status not in ("pending", "needs_manual"):
+        return ""
+    base = f"/text/{text.id}"
+    parts: list[str] = []
+    if text.review_status == "pending":
+        parts.append(form(f"{base}/approve", frame, "", "Approve", key="approve"))
+        parts.append(
+            form(
+                f"{base}/reject",
+                frame,
+                '<input type=text name=reason required placeholder="Why reject?" '
+                'aria-label="Reason for rejecting" data-key="reason">',
+                "Reject",
+                key="reject",
+            )
+        )
+    parts.append(
+        "<details data-key=edit><summary>Edit</summary>"
+        + form(
+            f"{base}/edit",
+            frame,
+            f'<textarea name=body required aria-label="New text">{esc(text.body or "")}</textarea>'
+            '<input type=text name=reason required placeholder="Why edit?" '
+            'aria-label="Reason for editing">',
+            "Save and approve",
+        )
+        + "</details>"
+    )
+    return f'<div class="actions">{"".join(parts)}</div>'
+
+
+def approve_item_form(item: store.ItemView, frame: Frame) -> str:
+    """Approve exactly the pending texts on screen; empty when none is pending."""
+    shown = [t.id for t in item.texts if t.review_status == "pending"]
+    if not shown:
+        return ""
+    fields = "".join(f'<input type=hidden name=texts value="{i}">' for i in shown)
+    return form(f"/item/{item.id}/approve", frame, fields, "Approve whole item", key="approve-item")

@@ -8,6 +8,7 @@ texts the page offers to act on.
 """
 
 import hmac
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -207,14 +208,96 @@ def _position_page(conn: psycopg.Connection, app: App, at: Position, error: str 
         item = next((i for i in view.items if i.id == at.item_id), None)
         if item is None:
             raise _NotFound(f"No item {at.item_id} in filing {at.accession}.")
-        texts = [pages.text_block(t, n, "") for n, t in enumerate(item.texts, start=1)]
-        return pages.item_page(view, item, frame, texts=texts, nav=_nav(view, at))
+        texts = [
+            pages.text_block(t, n, pages.text_actions(t, frame))
+            for n, t in enumerate(item.texts, start=1)
+        ]
+        actions = pages.approve_item_form(item, frame)
+        return pages.item_page(view, item, frame, texts=texts, actions=actions, nav=_nav(view, at))
     if at.step == "changes":
         blocks = [pages.change_block(c, "") for c in view.changes]
         return pages.changes_page(view, frame, blocks, _nav(view, at))
     return pages.decide_page(view, frame, "", _nav(view, at))
 
 
-def _post(conn: psycopg.Connection, app: App, path: str, form: Mapping[str, list[str]]) -> Response:
-    del conn, app, form
-    raise _NotFound(f"No action at {path}.")
+Form = Mapping[str, list[str]]
+Action = Callable[[psycopg.Connection, App, re.Match[str], Form], object]
+
+
+def _open_text(conn: psycopg.Connection, text_id: int) -> None:
+    """Refuse a text that isn't the latest version of its kind, or isn't open.
+
+    The dashboard edits only open texts (spec, Quinn 2026-12-07): a correction
+    to an approved text stays a deliberate CLI act.
+    """
+    row = conn.execute(
+        "select t.review_status, t.version = (select max(version) from item_texts "
+        "where ballot_item_id = t.ballot_item_id and kind = t.kind) "
+        "from item_texts t where t.id = %s",
+        (text_id,),
+    ).fetchone()
+    if row is None or not row[1] or row[0] not in walk.OPEN:
+        raise store.ReviewError(f"text {text_id} is not open")
+
+
+def _edit(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) -> object:
+    text_id = int(match[1])
+    with conn.transaction():
+        _open_text(conn, text_id)
+        return store.edit_text(
+            conn, text_id, _field(form, "body"), app.reviewer, _field(form, "reason")
+        )
+
+
+def _approve_item(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) -> object:
+    """Approve exactly the texts the page displayed, all or none."""
+    item_id = int(match[1])
+    ids = [int(v) for v in form.get("texts", []) if v.isdigit()]
+    if not ids:
+        raise store.ReviewError("no texts to approve")
+    with conn.transaction():
+        for text_id in ids:
+            row = conn.execute(
+                "select ballot_item_id from item_texts where id = %s", (text_id,)
+            ).fetchone()
+            if row is None or row[0] != item_id:
+                raise store.ReviewError(f"text {text_id} is not a text of item {item_id}")
+            store.approve_text(conn, text_id, app.reviewer)
+    return ids
+
+
+_ACTIONS: list[tuple[re.Pattern[str], Action]] = [
+    (re.compile(r"/text/([0-9]+)/approve"),
+     lambda c, a, m, f: store.approve_text(c, int(m[1]), a.reviewer)),
+    (re.compile(r"/text/([0-9]+)/reject"),
+     lambda c, a, m, f: store.reject_text(c, int(m[1]), a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/text/([0-9]+)/edit"), _edit),
+    (re.compile(r"/item/([0-9]+)/approve"), _approve_item),
+]  # fmt: skip
+
+
+def _post(conn: psycopg.Connection, app: App, path: str, form: Form) -> Response:
+    found = next(
+        ((m, action) for pattern, action in _ACTIONS if (m := pattern.fullmatch(path))), None
+    )
+    if found is None:
+        raise _NotFound(f"No action at {path}.")
+    match, action = found
+    at = walk.parse(_field(form, "at"))
+    try:
+        action(conn, app, match, form)
+    except store.ReviewError as error:
+        back = at.path() if at else "/"
+        return _redirect(f"{back}?{urlencode({'error': str(error)})}")
+    return _redirect(_after(conn, at))
+
+
+def _after(conn: psycopg.Connection, at: Position | None) -> str:
+    """Where a decision leads: the same position while it is open, else the next one."""
+    if at is None:
+        return "/"
+    view = store.load(conn, at.accession)
+    if view is not None and at in walk.positions(view):
+        return at.path()
+    following = walk.next_after(conn, at)
+    return following.path() if following is not None else "/"
