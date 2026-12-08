@@ -50,7 +50,7 @@ class _Rewrite:
     label: str
 
 
-def _filings(conn: psycopg.Connection, limit: int | None) -> list[tuple[int, str]]:
+def filings_to_regenerate(conn: psycopg.Connection, limit: int | None) -> list[tuple[int, str]]:
     """Filings with a latest-version text at ``rejected``, oldest filing first."""
     return conn.execute(
         """
@@ -195,7 +195,7 @@ def regenerate(
     """
     filings, written = 0, 0
     failed: list[str] = []
-    for filing_id, accession in _filings(conn, limit):
+    for filing_id, accession in filings_to_regenerate(conn, limit):
         path = text_dir / f"{accession}.txt"
         if not path.is_file():
             failed.append(f"{accession}: text file missing")

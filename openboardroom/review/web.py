@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
 
+from openboardroom.pipeline import publish as publish_stage
+from openboardroom.pipeline import regenerate as regenerate_stage
 from openboardroom.pipeline.regenerate import RegenerateResult
 from openboardroom.review import pages, store, walk
 from openboardroom.review.pages import Frame, esc
@@ -163,6 +165,10 @@ def _get(conn: psycopg.Connection, app: App, path: str, query: Mapping[str, list
         return _asset("review.css", "text/css; charset=utf-8")
     if path == "/":
         return _go(conn, app, walk.next_after(conn, None))
+    if path == "/regenerate":
+        return _respond(200, _regenerate_page(conn, app))
+    if path == "/publish":
+        return _respond(200, _publish_page(conn, app))
     if path == "/next":
         return _go(conn, app, walk.next_after(conn, walk.parse(_field(query, "after"))))
     if path.startswith("/filing/") and path.count("/") == 2:
@@ -294,7 +300,50 @@ _ACTIONS: list[tuple[re.Pattern[str], Action]] = [
 ]  # fmt: skip
 
 
+_NO_KEY = "ANTHROPIC_API_KEY is not set; regenerate is unavailable."
+REGENERATE_LIMIT = 5
+
+
+def _regenerate_page(conn: psycopg.Connection, app: App) -> str:
+    frame = Frame(store.queue(conn), app.token)
+    if app.regenerate is None:
+        return pages.message_page("Regenerate rejected texts", _NO_KEY, frame)
+    count = len(regenerate_stage.filings_to_regenerate(conn, None))
+    calls = min(REGENERATE_LIMIT, count)
+    return pages.regenerate_page(frame, count, calls, REGENERATE_LIMIT)
+
+
+def _publish_page(conn: psycopg.Connection, app: App) -> str:
+    row = conn.execute(
+        "select count(*) from filings where stage = 'checked' and form = 'DEF 14A'"
+    ).fetchone()
+    return pages.publish_page(Frame(store.queue(conn), app.token), row[0] if row else 0)
+
+
+def _run_regenerate(conn: psycopg.Connection, app: App, form: Form) -> Response:
+    raw = _field(form, "limit")
+    if app.regenerate is None or not raw.isdigit() or int(raw) < 1:
+        frame = Frame(store.queue(conn), app.token)
+        message = _NO_KEY if app.regenerate is None else "The limit must be a whole number from 1."
+        return _respond(400, pages.message_page("Regenerate rejected texts", message, frame))
+    result = app.regenerate(conn, int(raw))
+    frame = Frame(store.queue(conn), app.token)
+    summary = f"{result.filings} filings, {result.texts} texts, {len(result.failed)} failed"
+    return _respond(200, pages.result_page("Regenerated", summary, result.failed, frame))
+
+
+def _run_publish(conn: psycopg.Connection, app: App) -> Response:
+    result = publish_stage.publish(conn, app.now())
+    frame = Frame(store.queue(conn), app.token)
+    summary = f"{result.filings} filings, {result.items} items, {result.results} results"
+    return _respond(200, pages.result_page("Published", summary, [], frame))
+
+
 def _post(conn: psycopg.Connection, app: App, path: str, form: Form) -> Response:
+    if path == "/regenerate":
+        return _run_regenerate(conn, app, form)
+    if path == "/publish":
+        return _run_publish(conn, app)
     found = next(
         ((m, action) for pattern, action in _ACTIONS if (m := pattern.fullmatch(path))), None
     )

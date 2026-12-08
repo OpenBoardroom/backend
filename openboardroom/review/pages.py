@@ -304,3 +304,39 @@ def filing_actions(view: store.FilingView, frame: Frame, keep_href: str) -> str:
         f"{form(f'{base}/requeue', frame, reason, 'Requeue')}"
         f'<a href="{esc(keep_href)}" data-key=skip>Keep in review</a></div>'
     )
+
+
+def regenerate_page(frame: Frame, count: int, calls: int, limit: int) -> str:
+    """Confirm a regenerate run: how many filings wait, and what it costs."""
+    fields = (
+        f'<label>At most <input name=limit type=number min=1 value="{limit}" required> '
+        "filings</label>"
+    )
+    main = (
+        "<h1>Regenerate rejected texts</h1>"
+        f"<p>{count} filing{'s have' if count != 1 else ' has'} rejected texts.</p>"
+        f"<p><strong>This makes up to {calls} paid model calls, one per filing.</strong></p>"
+        f"{form('/regenerate', frame, fields, 'Regenerate')}"
+        "<p><small>The page returns when the calls finish.</small></p>"
+    )
+    return shell("Regenerate", main, frame)
+
+
+def publish_page(frame: Frame, count: int) -> str:
+    """Confirm a publish run: how many proxy filings are ready."""
+    main = (
+        "<h1>Publish</h1>"
+        f"<p>{count} checked proxy filing{'s' if count != 1 else ''} ready to publish.</p>"
+        "<p>Publishes facts only. Texts go live when they're approved.</p>"
+        f"{form('/publish', frame, '', 'Publish')}"
+    )
+    return shell("Publish", main, frame)
+
+
+def result_page(title: str, summary: str, failures: Iterable[str], frame: Frame) -> str:
+    """The outcome of a regenerate or publish run."""
+    failed = "".join(f"<li>{esc(f)}</li>" for f in failures)
+    main = f"<h1>{esc(title)}</h1><p>{esc(summary)}</p>" + (
+        f'<ul class="failed">{failed}</ul>' if failed else ""
+    )
+    return shell(title, main + '<p><a href="/">Back to the queue</a></p>', frame)
