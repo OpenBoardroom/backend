@@ -11,9 +11,15 @@ NOMINEE_QUOTE = "the board has nominated a new director in place of a nominee wh
 
 
 def add_nominee_change(
-    conn: psycopg.Connection, proxy_filing_id: int, supplement_accession: str
+    conn: psycopg.Connection,
+    proxy_filing_id: int,
+    supplement_accession: str,
+    nominees: tuple[str, ...] = ("Ann Lee", "Cy Diaz"),
 ) -> int:
-    """Give the proxy's meeting one pending nominee change from a new supplement; return its id."""
+    """Give the proxy's meeting one pending nominee change from a new supplement; return its id.
+
+    The same proposal twice is written once (spec §7.1), so give each change its own nominees.
+    """
     supp_id = add_supplement(conn, supplement_accession, "2026-01-20")
     meeting = conn.execute(
         "select id from meetings where proxy_filing_id = %s", (proxy_filing_id,)
@@ -26,7 +32,7 @@ def add_nominee_change(
     assert meeting is not None and run is not None
     change = {
         "type": "change_nominees", "number": 1, "part": "", "recommendation": None,
-        "nominees": ["Ann Lee", "Cy Diaz"], "field": None, "value": "", "item": None,
+        "nominees": list(nominees), "field": None, "value": "", "item": None,
         "source_quote": NOMINEE_QUOTE,
     }  # fmt: skip
     write_changes(

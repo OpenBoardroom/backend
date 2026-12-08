@@ -212,12 +212,16 @@ def _position_page(conn: psycopg.Connection, app: App, at: Position, error: str 
             pages.text_block(t, n, pages.text_actions(t, frame))
             for n, t in enumerate(item.texts, start=1)
         ]
-        actions = pages.approve_item_form(item, frame)
+        actions = pages.approve_item_form(item, frame) + pages.fix_form(
+            f"/item/{item.id}/fix", store.FIXABLE_ITEM_FIELDS, frame, key="fix"
+        )
         return pages.item_page(view, item, frame, texts=texts, actions=actions, nav=_nav(view, at))
     if at.step == "changes":
-        blocks = [pages.change_block(c, "") for c in view.changes]
+        blocks = [pages.change_block(c, pages.change_actions(c, frame)) for c in view.changes]
         return pages.changes_page(view, frame, blocks, _nav(view, at))
-    return pages.decide_page(view, frame, "", _nav(view, at))
+    keep = f"/next?{urlencode({'after': at.path()})}"
+    actions = pages.filing_actions(view, frame, keep) if view.stage == "in_review" else ""
+    return pages.decide_page(view, frame, "", actions + _nav(view, at))
 
 
 Form = Mapping[str, list[str]]
@@ -273,6 +277,20 @@ _ACTIONS: list[tuple[re.Pattern[str], Action]] = [
      lambda c, a, m, f: store.reject_text(c, int(m[1]), a.reviewer, _field(f, "reason"))),
     (re.compile(r"/text/([0-9]+)/edit"), _edit),
     (re.compile(r"/item/([0-9]+)/approve"), _approve_item),
+    (re.compile(r"/item/([0-9]+)/fix"),
+     lambda c, a, m, f: store.fix_item(c, int(m[1]), _field(f, "field"), _field(f, "value"),
+                                       a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/filing/([0-9A-Za-z-]+)/fix-meeting"),
+     lambda c, a, m, f: store.fix_meeting(c, m[1], _field(f, "field"), _field(f, "value"),
+                                          a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/change/([0-9]+)/apply"),
+     lambda c, a, m, f: store.apply_change(c, int(m[1]), a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/change/([0-9]+)/reject"),
+     lambda c, a, m, f: store.reject_change(c, int(m[1]), a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/filing/([0-9A-Za-z-]+)/clear"),
+     lambda c, a, m, f: store.clear(c, m[1], a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/filing/([0-9A-Za-z-]+)/requeue"),
+     lambda c, a, m, f: store.requeue(c, m[1], a.reviewer, _field(f, "reason"))),
 ]  # fmt: skip
 
 

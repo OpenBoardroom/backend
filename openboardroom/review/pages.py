@@ -197,9 +197,14 @@ def decide_page(view: store.FilingView, frame: Frame, sections: str, actions: st
     )
     items = "".join(
         f"<section class=item><h2>Item {esc(i.number)}: {esc(i.fields.get('title'))}</h2>"
-        f"{_facts(i, view.source_url)}</section>"
+        f"{_facts(i, view.source_url)}"
+        f"{fix_form(f'/item/{i.id}/fix', store.FIXABLE_ITEM_FIELDS, frame)}</section>"
         for i in view.items
     )
+    if m is not None:
+        meeting += fix_form(
+            f"/filing/{view.accession}/fix-meeting", store.FIXABLE_MEETING_FIELDS, frame
+        )
     main = (
         f"{_header(view)}<h1>Filing decision</h1><h2>Meeting</h2>{meeting}{sections}{items}"
         f"{_results(view)}{actions}"
@@ -258,3 +263,44 @@ def approve_item_form(item: store.ItemView, frame: Frame) -> str:
         return ""
     fields = "".join(f'<input type=hidden name=texts value="{i}">' for i in shown)
     return form(f"/item/{item.id}/approve", frame, fields, "Approve whole item", key="approve-item")
+
+
+def fix_form(action: str, fields: Iterable[str], frame: Frame, *, key: str | None = None) -> str:
+    """Change one fact: a field from the fixable list, its new value, and why."""
+    options = "".join(
+        f'<option value="{esc(f)}">{esc(f.replace("_", " "))}</option>' for f in fields
+    )
+    return (
+        f"<details{' data-key=' + esc(key) if key else ''}><summary>Fix a fact</summary>"
+        + form(
+            action,
+            frame,
+            f'<select name=field aria-label="Field">{options}</select>'
+            '<input type=text name=value aria-label="New value" '
+            'placeholder="New value (empty for none; ; between co-filers)">'
+            '<input type=text name=reason required aria-label="Reason" placeholder="Why?">',
+            "Fix",
+        )
+        + "</details>"
+    )
+
+
+def change_actions(change: store.ChangeView, frame: Frame) -> str:
+    """Apply or reject one pending change, each with a reason."""
+    reason = '<input type=text name=reason required aria-label="Reason" placeholder="Why?">'
+    return (
+        f'<div class="actions">{form(f"/change/{change.id}/apply", frame, reason, "Apply")}'
+        f"{form(f'/change/{change.id}/reject', frame, reason, 'Reject')}</div>"
+    )
+
+
+def filing_actions(view: store.FilingView, frame: Frame, keep_href: str) -> str:
+    """Clear or requeue a filing in review, or keep it in review."""
+    # `form` escapes the action, so the accession goes in raw.
+    base = f"/filing/{view.accession}"
+    reason = '<input type=text name=reason required aria-label="Reason" placeholder="Why?">'
+    return (
+        f'<div class="actions"><h2>Decide</h2>{form(f"{base}/clear", frame, reason, "Clear")}'
+        f"{form(f'{base}/requeue', frame, reason, 'Requeue')}"
+        f'<a href="{esc(keep_href)}" data-key=skip>Keep in review</a></div>'
+    )
