@@ -29,12 +29,13 @@ grant select, update on reader_reports to pipeline_rw;
 
 -- Bound the open reports: 20 per item, 2,000 in all. The function is security definer
 -- because web_report cannot select, and it must still count. Resolved reports don't count.
+-- The table is schema-qualified, and pg_temp comes last, so a temp table can't shadow it.
 create function reader_reports_limit() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = public, pg_temp as $$
 begin
-    if (select count(*) from reader_reports
+    if (select count(*) from public.reader_reports
         where ballot_item_id = new.ballot_item_id and status = 'open') >= 20
-       or (select count(*) from reader_reports where status = 'open') >= 2000 then
+       or (select count(*) from public.reader_reports where status = 'open') >= 2000 then
         raise exception 'report limit reached';
     end if;
     return new;

@@ -177,3 +177,18 @@ def test_web_ro_cannot_read_reports(urls: dict[str, str]) -> None:
         pytest.raises(psycopg.errors.InsufficientPrivilege),
     ):
         conn.execute("select * from reader_reports")
+
+
+def test_temp_table_cannot_shadow_the_count(urls: dict[str, str], item_ids: list[int]) -> None:
+    # Every role may create temp tables, and pg_temp is searched first unless the trigger
+    # function qualifies its table.
+    with psycopg.connect(urls["web_report"], autocommit=True) as conn:
+        conn.execute("create temp table reader_reports (ballot_item_id bigint, status text)")
+        for _ in range(20):
+            conn.execute(
+                INSERT.replace("into reader_reports", "into public.reader_reports"), (item_ids[0],)
+            )
+        with pytest.raises(psycopg.errors.RaiseException, match="report limit reached"):
+            conn.execute(
+                INSERT.replace("into reader_reports", "into public.reader_reports"), (item_ids[0],)
+            )

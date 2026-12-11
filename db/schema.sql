@@ -21,12 +21,12 @@ SET row_security = off;
 
 CREATE FUNCTION public.reader_reports_limit() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
+    SET search_path TO 'public', 'pg_temp'
     AS $$
 begin
-    if (select count(*) from reader_reports
+    if (select count(*) from public.reader_reports
         where ballot_item_id = new.ballot_item_id and status = 'open') >= 20
-       or (select count(*) from reader_reports where status = 'open') >= 2000 then
+       or (select count(*) from public.reader_reports where status = 'open') >= 2000 then
         raise exception 'report limit reached';
     end if;
     return new;
