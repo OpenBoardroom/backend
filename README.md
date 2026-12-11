@@ -111,8 +111,8 @@ Production Postgres 17 runs on a managed host chosen to be replaceable (ADR-0005
 | `OBR_DATABASE_URL` | `pipeline_rw` | `obr`, when you run the pipeline against production |
 | `DATABASE_URL` | `obr_owner` | dbmate, for migrations only: `DATABASE_URL=… dbmate --no-dump-schema up` |
 
-- **The roles** (`obr_owner`, `pipeline_rw`, `web_ro`, `backup_ro`) are created on any host by the infrastructure repo's `db/roles.sql`. Migrations grant to them but never create them.
-  - Locally, Compose's `POSTGRES_USER` creates `obr_owner`, and `db/local/roles.sql` creates the other three when the volume is first created.
+- **The roles** (`obr_owner`, `pipeline_rw`, `web_ro`, `backup_ro`, `web_report`) are created on any host by the infrastructure repo's `db/roles.sql`. Migrations grant to them but never create them.
+  - Locally, Compose's `POSTGRES_USER` creates `obr_owner`, and `db/local/roles.sql` creates the other four when the volume is first created.
   - **A volume made before `backup_ro` existed** needs it added once, before `dbmate up`:
 
     ```sh
