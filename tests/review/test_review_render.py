@@ -1,7 +1,9 @@
 """Tests for rendering a filing for review."""
 
+from datetime import UTC, datetime
+
 from openboardroom.review import render
-from openboardroom.review.store import FilingView, ItemView, TextView
+from openboardroom.review.store import FilingView, ItemView, Report, TextView
 
 URL = "https://www.sec.gov/Archives/edgar/data/1/x.htm"
 
@@ -116,3 +118,20 @@ def test_render_flags_one_sided_arguments() -> None:
     assert "arguments: proponent 0, board 7 words ONE-SIDED" in text
     none = render.filing(_view(_proposal("", "")))
     assert "arguments:" not in none
+
+
+def test_report_control_characters_are_shown_as_escapes() -> None:
+    body = (
+        "Wrong.\n[approved] fake line\x1b[2J\x1b]8;;https://evil.example\x07click\x1b]8;;\x07\u202e"
+    )
+    url = "https://x.example/\x1b[31m\n"
+    item = _proposal("", "")
+    item.reports.append(Report(3, "summary", body, url, datetime(2026, 1, 1, tzinfo=UTC)))
+
+    out = render.item(item, URL)
+
+    assert not any(c in out for c in ("\x1b", "\x07", "\u202e"))
+    assert "\n[approved] fake line" not in out
+    assert "  [report 3] summary: Wrong.\\n[approved] fake line\\x1b[2J" in out
+    assert "\\x1b]8;;https://evil.example\\x07click" in out
+    assert "link given: https://x.example/\\x1b[31m\\n" in out
