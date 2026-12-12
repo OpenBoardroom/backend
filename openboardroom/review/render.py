@@ -92,6 +92,10 @@ def item(view: ItemView, source_url: str) -> str:
     lines += _quote("source", f["source_quote"], source_url)
     lines += _quote("recommendation", f["recommendation_quote"], source_url)
     lines += _quote("vote standard", f["vote_standard_quote"], source_url)
+    for report in view.reports:
+        lines.append(f"  [report {report.id}] {report.part}: {report.body}")
+        if report.source_url:
+            lines.append(f"    link given: {report.source_url}")
     for text in view.texts:
         lines.append(
             f"  [{text.id}] {text.kind} v{text.version} {text.origin} {text.review_status}: "

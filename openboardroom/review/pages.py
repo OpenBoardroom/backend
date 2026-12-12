@@ -81,6 +81,8 @@ def _sidebar(frame: Frame) -> str:
             counts += f", {q.needs_manual} by hand"
         if q.pending_changes:
             counts += f", {q.pending_changes} changes"
+        if q.open_reports:
+            counts += f", {q.open_reports} reports" if q.open_reports != 1 else ", 1 report"
         rows.append(
             f'<li><a href="/filing/{esc(q.accession)}"{mark}>{esc(q.ticker)} '
             f"<small>{esc(q.accession)}</small></a> <small>{esc(q.stage)} · {esc(counts)}</small>"
@@ -153,6 +155,52 @@ def text_block(text: store.TextView, index: int, actions: str) -> str:
     )
 
 
+_RESOLUTIONS = (("fixed", "Fixed"), ("no_change", "No change needed"), ("spam", "Spam"))
+
+
+def _resolve_form(action: str, frame: Frame, button: str) -> str:
+    options = "".join(f'<option value="{v}">{esc(label)}</option>' for v, label in _RESOLUTIONS)
+    return form(
+        action,
+        frame,
+        f'<select name=status aria-label="Resolution">{options}</select>'
+        '<input type=text name=note aria-label="Note" placeholder="Note (optional)">',
+        button,
+    )
+
+
+def reports_section(item: store.ItemView, frame: Frame) -> str:
+    """The item's open reader reports, before its texts; empty when there are none.
+
+    A report's text and link are untrusted input from anyone. Both are escaped,
+    and the link is shown as text, never as an anchor.
+    """
+    if not item.reports:
+        return ""
+    blocks = "".join(
+        f'<article class="report"><h3>Report #{r.id} <small>· {esc(r.part)} · '
+        f"{esc(r.received_at.strftime('%Y-%m-%d %H:%M'))}</small></h3>"
+        f"<p class=body>{esc(r.body)}</p>"
+        + (
+            f"<p><small>Link given (not followed): <code>{esc(r.source_url)}</code></small></p>"
+            if r.source_url
+            else ""
+        )
+        + f'<div class="actions">{_resolve_form(f"/report/{r.id}/resolve", frame, "Resolve")}</div>'
+        "</article>"
+        for r in item.reports
+    )
+    everything = (
+        _resolve_form(f"/item/{item.id}/reports/resolve", frame, "Resolve all reports")
+        if len(item.reports) > 1
+        else ""
+    )
+    return (
+        f'<section class="reports"><h2>Reader reports ({len(item.reports)})</h2>{blocks}'
+        f"{everything}</section>"
+    )
+
+
 def item_page(
     view: store.FilingView,
     item: store.ItemView,
@@ -168,7 +216,8 @@ def item_page(
     main = (
         f"{_header(view)}<h1>Proposal {number} of {len(view.items)}: {esc(title)}"
         f"{' <small>published</small>' if item.published else ''}</h1>"
-        f"{_facts(item, view.source_url)}{''.join(texts)}{actions}{nav}{_results(view)}"
+        f"{_facts(item, view.source_url)}{reports_section(item, frame)}{''.join(texts)}"
+        f"{actions}{nav}{_results(view)}"
     )
     return shell(f"{view.ticker} {title}", main, frame)
 
@@ -235,8 +284,30 @@ def message_page(title: str, message: str, frame: Frame, *, status_line: str = "
     return shell(title, f"<h1>{esc(title)}</h1><p>{esc(message)}</p>{status_line}", frame)
 
 
-def text_actions(text: store.TextView, frame: Frame) -> str:
-    """The forms for one text: approve and reject when pending, edit when open."""
+def correct_form(text: store.TextView, frame: Frame) -> str:
+    """Correct an approved text that a reader reported; the old version stays as history."""
+    return (
+        '<div class="actions"><details><summary>Correct this text</summary>'
+        + form(
+            f"/text/{text.id}/correct",
+            frame,
+            f'<textarea name=body required aria-label="Corrected text">{esc(text.body or "")}'
+            "</textarea>"
+            '<input type=text name=reason required placeholder="Why correct?" '
+            'aria-label="Reason for correcting">',
+            "Save correction",
+        )
+        + "</details></div>"
+    )
+
+
+def text_actions(text: store.TextView, frame: Frame, *, reported: bool = False) -> str:
+    """The forms for one text: approve and reject when pending, edit when open.
+
+    An approved text offers only a correction, and only while its item has open reports.
+    """
+    if text.review_status == "approved" and reported:
+        return correct_form(text, frame)
     if text.review_status not in ("pending", "needs_manual"):
         return ""
     base = f"/text/{text.id}"
