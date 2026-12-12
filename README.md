@@ -31,7 +31,7 @@ Set these environment variables (`.env.example` lists them):
 
 ### Database
 
-The migrations grant to the `pipeline_rw` and `web_ro` roles but don't create them. In production the `infrastructure` repo creates them. Locally, `compose.yaml` runs Postgres 17.12 (the version CI uses) and creates both roles the first time it starts.
+The migrations grant to the `pipeline_rw`, `web_ro`, and `web_report` roles but don't create them. In production the `infrastructure` repo creates them. Locally, `compose.yaml` runs Postgres 17.12 (the version CI uses) and creates the roles the first time it starts. A local volume made before `web_report` existed lacks it: run `create role web_report login password 'web_report_local';` once as a superuser (for example, `docker compose exec postgres psql -U obr_owner openboardroom`) before `dbmate up`.
 
 **Start a local database** (Docker must be running):
 
@@ -46,6 +46,7 @@ It listens on `127.0.0.1:5432` only, with database `openboardroom`. Its password
 | `obr_owner` | `obr_owner_local` | `dbmate` (owns the tables) |
 | `pipeline_rw` | `pipeline_rw_local` | `obr` (`OBR_DATABASE_URL`) |
 | `web_ro` | `web_ro_local` | the frontend, later |
+| `web_report` | `web_report_local` | the website's reader-report form: insert only |
 
 **Apply the migrations** as the owner. dbmate reads `DATABASE_URL` (not `OBR_DATABASE_URL`):
 
@@ -131,7 +132,7 @@ Run them in order:
 3. `uv run obr fetch` downloads each discovered filing's primary document into the cache, converts it to plain text, and advances it to `fetched`. It prints each failed filing as it goes and exits non-zero if any failed. If EDGAR refuses requests (HTTP 403 or 429) or can't be reached, it stops the whole run early and says why; the remaining filings stay `discovered`, so run it again later.
 
 4. `uv run obr extract` reads each fetched proxy statement with Claude, checks the result, and advances the filing to `checked`, `in_review`, or `out_of_scope` (see [Extract](#extract)).
-5. `uv run obr publish` makes the facts of every `checked` filing public and advances it to `published`. Texts become public only once a reviewer approves them (see [Review](#review)).
+5. `uv run obr publish` makes the facts of every `checked` filing public and advances it to `published`. Texts become public too, labelled not yet checked, until a reviewer approves them (see [Review](#review)).
 6. `uv run obr supplements` reads each fetched proxy supplement (DEFA14A) for ballot changes with Claude (see [Supplements](#supplements)).
 7. `uv run obr reconcile` reads each fetched vote-result 8-K with Claude and matches its results to the stored ballot items (see [Reconcile](#reconcile)). Run `obr publish` afterwards to make reconciled results public.
 8. `uv run obr procedures` reads each published proxy's vote-counting passages with Claude (see [Procedures](#procedures)). Run it before `obr quality check`.
@@ -161,10 +162,10 @@ ANTHROPIC_API_KEY="$(security find-generic-password -s <keychain-item> -w)" uv r
 
 In `--collect` runs, the last count is filings still waiting on a batch that hasn't ended (or whose results couldn't be read). Each run commits filing by filing, so a crash keeps results already paid for. It prints one line of counts and one line per failure to stderr, and exits 1 if any filing failed. What a filing's stage means afterward:
 
-- `checked`: all four checks passed. `obr publish` makes its facts public; its texts wait for review.
+- `checked`: all four checks passed. `obr publish` makes its facts and its pending texts public; the texts are labelled not yet checked until a reviewer approves them.
 - `in_review`: a check failed, the model refused, or the output couldn't be written. Nothing from it is published until a reviewer fixes its facts and clears it, or requeues it for extraction (see [Review](#review)).
 - `out_of_scope`: the meeting date, confirmed by its verbatim quote, isn't covered by any index membership, so the filing is set aside. A date its quote doesn't back goes to `in_review` instead.
-- `published` (after `obr publish`): its facts are public. Each text becomes public when a reviewer approves it.
+- `published` (after `obr publish`): its facts are public. Its pending texts are public, labelled not yet checked, and each is marked checked when a reviewer approves it.
 - still `fetched`: the call failed (API error, truncated or unparseable output) or the text file is missing. Run extract again. After 2 billed failures a filing is capped: later runs skip it and report it as an error until someone looks at it.
 
 ### Supplements
@@ -215,30 +216,32 @@ Stages after a run: `reconciled` (its results were written), `in_review` (a chec
 
 ### Review
 
-A person reviews every filing before its texts are public. Facts publish on passing checks; a filing that failed a check stays `in_review` until a reviewer clears it. Set `OBR_REVIEWER` to your name for these commands. They need the database URL but not the EDGAR User-Agent.
+A person reviews every filing, but a text doesn't wait for that. Facts publish on passing checks, and a pending text is public with the label not yet checked. An approved text is never replaced: a newer version (after a regenerate) stays hidden until someone approves it, and a rejected newest version doesn't hide the approved one. a filing that failed a check stays `in_review` until a reviewer clears it. Set `OBR_REVIEWER` to your name for these commands. They need the database URL but not the EDGAR User-Agent.
 
 A typical pass:
 
 1. `uv run obr publish` makes the facts of `checked` filings public.
-2. `uv run obr review next` walks the queue. Approve, edit, or reject each text; fix facts on `in_review` filings with `obr review fix`, then clear them. Skipping an item leaves it for the next pass, and quitting keeps every decision made.
+2. `uv run obr review next` walks the queue. Approve, edit, or reject each text, and resolve reader reports (see below); fix facts on `in_review` filings with `obr review fix`, then clear them. Skipping an item leaves it for the next pass, and quitting keeps every decision made.
 3. `uv run obr review regenerate` rewrites the texts you rejected (costs money). They come back to the queue as pending.
 4. `uv run obr review next` again for the rewritten texts.
 5. `uv run obr publish` again for filings you cleared, so their facts go public.
 
 To do the same pass in a browser, run `uv run obr review serve` (optional `--port`, default 8790) and open the address it prints. [Running the review dashboard](#running-the-review-dashboard) covers setup, starting and stopping it.
 - **What it shows:** one item at a time, with its facts and source quotes next to its texts. After each decision the next item opens. Its sidebar lists the queue, and links to regenerate and publish, each behind a confirmation page.
-- **What you can do there:** everything `obr review next` does. It edits only texts that are still open: correct an approved text with `obr review edit`.
+- **What you can do there:** everything `obr review next` does, plus resolving reader reports. It edits texts that are still open. On an approved text, its Correct button appears only on an item with open reports; it does what `obr review edit` does and writes a correction.
 - **Shortcuts:** press `?` for the list.
 - **Access:** it listens on `127.0.0.1` only, and refuses requests from other host names or other sites. Regenerate is available only when `ANTHROPIC_API_KEY` is set.
 
 | Command | What it does |
 |---|---|
-| `uv run obr review queue` | List filings waiting for review, oldest filing first: `in_review` filings, and filings with pending texts, texts to write by hand, or pending changes from supplements |
-| `uv run obr review next` | Walk the queue. Each item is shown before its prompt. Per item: approve all its texts, approve, edit, or reject one, skip, or quit. An edit reads lines until one holding only `.`, then a reason, then asks before saving; a text can't be edited to empty, so approve a text that should stay empty. Per `in_review` filing: clear, requeue, or keep. Every decision is saved as you make it |
-| `uv run obr review show ACCESSION` | Print one filing: facts, failed checks, quotes with links that jump to them in the EDGAR document, texts with their ids, and each side's argument length (flagged `UNEVEN` when they differ by more than a quarter, `ONE-SIDED` when one is missing) |
+| `uv run obr review queue` | List filings waiting for review: first those with an open reader report (oldest report first), then the rest, oldest filing first. These are `in_review` filings, and filings with pending texts, texts to write by hand, or pending changes from supplements. A filing with an open report is listed even if nothing else waits; its line ends with the report count |
+| `uv run obr review next` | Walk the queue. Each item is shown before its prompt. Per item: approve all its texts, approve, edit, or reject one, skip, or quit. An edit reads lines until one holding only `.`, then a reason, then asks before saving; a text can't be edited to empty, so approve a text that should stay empty. Per `in_review` filing: clear, requeue, or keep. It lists an item's open reports but doesn't prompt to resolve them. Every decision is saved as you make it |
+| `uv run obr review show ACCESSION` | Print one filing: facts, failed checks, quotes with links that jump to them in the EDGAR document, texts with their ids, and each side's argument length (flagged `UNEVEN` when they differ by more than a quarter, `ONE-SIDED` when one is missing), and the item's open reader reports |
 | `uv run obr review approve TEXT_ID` / `approve-item ITEM_ID` | Approve one text, or all of an item's pending texts |
 | `uv run obr review edit TEXT_ID --body TEXT --reason R` | Replace a text with your own, which is approved. The model's text is kept |
 | `uv run obr review reject TEXT_ID --reason R` | Reject a text so `regenerate` rewrites it. A second rejection in a row marks it for writing by hand (use `edit`) |
+| `uv run obr review resolve-report ID --status S [--note N]` | Resolve one reader report. `S` is `fixed`, `no_change`, or `spam`. A report already resolved is refused |
+| `uv run obr review resolve-reports ITEM_ID --status S [--note N]` | Resolve all of an item's open reader reports the same way |
 | `uv run obr review fix ITEM_ID FIELD VALUE --reason R` | Change one fact of an item: `title`, `type`, `category`, `effect`, `lead_filer`, `representative`, `co_filers`, `board_recommendation`, `vote_base`, `vote_threshold_pct`, `abstentions_count_against`, `vote_standard_text`, `request`, or `status`. `""` means none; separate co-filers with `;`; abstentions take `true` or `false` |
 | `uv run obr review fix-meeting ACCESSION FIELD VALUE --reason R` | Change one fact of a meeting: `kind`, `meeting_date`, `meeting_time`, `format`, `record_date`, or `shares_outstanding`. Dates are `YYYY-MM-DD` |
 | `uv run obr review clear ACCESSION --reason R` | Move an `in_review` filing to `checked` once its facts are right. For an 8-K, use this when its read is right and the mismatch is ours (a nickname, say): it writes the results that match (leaving out any whose stated and computed outcomes differ), lists the rest in the review record, and moves the 8-K to `reconciled`. Refused when the read failed a count, quote, or schema check, or names a date with no stored meeting |
@@ -246,7 +249,13 @@ To do the same pass in a browser, run `uv run obr review serve` (optional `--por
 | `uv run obr review apply-change ID --reason R` / `reject-change ID --reason R` | Decide a pending change from a supplement. Applying a nominee change replaces the nominees; an amended fact follows the `fix` rules; an added item is created unpublished with a pending summary, and its filing returns to `checked` so the next `obr publish` publishes it. `review next` offers these after a filing's items |
 | `uv run obr review regenerate [--limit N]` | Rewrite rejected texts with Claude, one call per filing. **Costs money**; pass the API key as for `extract`. A text you edited or requeued while the call ran is left as you changed it and reported |
 
-A change to a public value writes a correction record, which the public correction log shows: a fact fix on a published item, an edit of an approved text on a published item, approving a new version that replaces a public text, an applied change from a supplement, or an automatic withdrawal or recommendation change on a published item.
+A change to a public value writes a correction record, which the public correction log shows: a fact fix on a published item, an edit of an approved text on a published item, approving a new version that replaces an approved text, an applied change from a supplement, or an automatic withdrawal or recommendation change on a published item.
+
+Corrections cover only changes to approved texts. Approving a pending text that no approved text preceded writes none, since nothing checked changed.
+
+**Reader reports.** Readers send a report about an item's summary, an argument, or its facts through the website's form, which writes to `reader_reports` with the insert-only `web_report` login. A report is a message of 10 to 2,000 characters and an optional `https://` link. Report text is untrusted: the dashboard and terminal show it escaped, and a link only as text. A filing with an open report goes to the front of the queue (oldest open report first), even when nothing else waits, and leaves the queue when its reports are resolved. Resolve a report as `fixed` (you changed something), `no_change`, or `spam`, with an optional note. In the dashboard, an item shows its open reports, each with Resolve, and there is a Resolve all. From the terminal, use `obr review resolve-report` and `resolve-reports`. A report can't be reopened.
+
+The form refuses a new report once an item has 20 open reports or 2,000 are open in all (message `report limit reached`). If a flood fills the limit, resolve the junk as `spam` with `resolve-reports ITEM_ID --status spam`, which frees the room.
 
 A supplement in review has written none of its changes. Requeue it to read it again (for example, after a quote typo), or clear it to discard its changes, for one that truly changes nothing. A supplement whose changes were already recorded can't be requeued; decide its changes instead. A rejected change is not proposed again when a supplement is re-read.
 
