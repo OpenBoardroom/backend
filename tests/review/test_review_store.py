@@ -1,6 +1,7 @@
 """Tests for the review queue and the filing view, against real Postgres."""
 
 import psycopg
+import pytest
 from review_seed import PASSED, seed_filing
 
 from openboardroom.extract.checks import CheckResult
@@ -98,3 +99,112 @@ def test_queue_keeps_texts_that_need_manual_writing(conn: psycopg.Connection) ->
     queued = store.queue(conn)
 
     assert [(q.pending_texts, q.needs_manual) for q in queued] == [(0, 1)]
+
+
+def _report(
+    admin_conn: psycopg.Connection, item_id: int, received_at: str, part: str = "summary"
+) -> int:
+    row = admin_conn.execute(
+        "insert into reader_reports (ballot_item_id, part, body, received_at) "
+        "values (%s, %s, 'The summary misstates the vote.', %s) returning id",
+        (item_id, part, received_at),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_queue_puts_reported_filings_first(admin_conn: psycopg.Connection) -> None:
+    seed_filing(admin_conn, "0000000001-26-000001", filed_at="2026-01-01", cik="0000000001")
+    seed_filing(admin_conn, "0000000002-26-000001", filed_at="2026-01-02", cik="0000000002")
+    done = seed_filing(admin_conn, "0000000003-26-000001", stage="published", filed_at="2026-02-01",
+                       cik="0000000003")  # fmt: skip
+    _approve_all(admin_conn, done.filing_id)
+    _report(admin_conn, done.item_ids[0], "2026-03-01")
+
+    queued = store.queue(admin_conn)
+
+    assert [q.accession for q in queued] == [
+        "0000000003-26-000001",
+        "0000000001-26-000001",
+        "0000000002-26-000001",
+    ]
+    assert [q.open_reports for q in queued] == [1, 0, 0]
+
+
+def test_queue_orders_reported_by_oldest_open_report(admin_conn: psycopg.Connection) -> None:
+    a = seed_filing(admin_conn, "0000000001-26-000001", filed_at="2026-01-01", cik="0000000001")
+    b = seed_filing(admin_conn, "0000000002-26-000001", filed_at="2026-01-02", cik="0000000002")
+    _report(admin_conn, a.item_ids[0], "2026-03-05")
+    _report(admin_conn, a.item_ids[1], "2026-03-09")
+    _report(admin_conn, b.item_ids[0], "2026-03-02")
+
+    queued = store.queue(admin_conn)
+
+    assert [(q.accession, q.open_reports) for q in queued] == [
+        ("0000000002-26-000001", 1),
+        ("0000000001-26-000001", 2),
+    ]
+
+
+def test_resolved_reports_leave_the_queue(admin_conn: psycopg.Connection) -> None:
+    done = seed_filing(admin_conn, stage="published")
+    _approve_all(admin_conn, done.filing_id)
+    report = _report(admin_conn, done.item_ids[0], "2026-03-01")
+    assert len(store.queue(admin_conn)) == 1
+
+    store.resolve_report(admin_conn, report, "no_change", "quinn", None)
+
+    assert store.queue(admin_conn) == []
+
+
+def test_load_lists_open_reports_on_items(admin_conn: psycopg.Connection) -> None:
+    seeded = seed_filing(admin_conn)
+    late = _report(admin_conn, seeded.item_ids[0], "2026-03-09", "facts")
+    early = _report(admin_conn, seeded.item_ids[0], "2026-03-02")
+    closed = _report(admin_conn, seeded.item_ids[0], "2026-03-01")
+    store.resolve_report(admin_conn, closed, "spam", "quinn", None)
+
+    view = store.load(admin_conn, "0000320193-26-000001")
+
+    assert view is not None
+    assert [(r.id, r.part) for r in view.items[0].reports] == [(early, "summary"), (late, "facts")]
+    assert view.items[0].reports[0].source_url is None
+    assert view.items[1].reports == []
+
+
+def test_resolve_report(admin_conn: psycopg.Connection) -> None:
+    seeded = seed_filing(admin_conn)
+    report = _report(admin_conn, seeded.item_ids[0], "2026-03-01")
+
+    store.resolve_report(admin_conn, report, "fixed", "quinn", "Corrected the vote standard.")
+
+    row = admin_conn.execute(
+        "select status, resolved_by, resolved_at is not null, note from reader_reports "
+        "where id = %s",
+        (report,),
+    ).fetchone()
+    assert row == ("fixed", "quinn", True, "Corrected the vote standard.")
+    with pytest.raises(store.ReviewError):
+        store.resolve_report(admin_conn, report, "spam", "quinn", None)
+    other = _report(admin_conn, seeded.item_ids[0], "2026-03-02")
+    for status in ("open", "bogus"):
+        with pytest.raises(store.ReviewError):
+            store.resolve_report(admin_conn, other, status, "quinn", None)
+    with pytest.raises(store.ReviewError):
+        store.resolve_report(admin_conn, 999999, "fixed", "quinn", None)
+
+
+def test_resolve_item_reports_returns_count(admin_conn: psycopg.Connection) -> None:
+    seeded = seed_filing(admin_conn)
+    first, second = seeded.item_ids
+    _report(admin_conn, first, "2026-03-01")
+    _report(admin_conn, first, "2026-03-02")
+    kept = _report(admin_conn, second, "2026-03-03")
+
+    assert store.resolve_item_reports(admin_conn, first, "spam", "quinn", None) == 2
+    assert store.resolve_item_reports(admin_conn, first, "spam", "quinn", None) == 0
+    with pytest.raises(store.ReviewError):
+        store.resolve_item_reports(admin_conn, second, "open", "quinn", None)
+
+    row = admin_conn.execute("select status from reader_reports where id = %s", (kept,)).fetchone()
+    assert row == ("open",)

@@ -55,8 +55,8 @@ def parse(path: str) -> Position | None:
 
 
 def is_open(item: store.ItemView) -> bool:
-    """True when one of the item's texts still needs a decision."""
-    return any(text.review_status in OPEN for text in item.texts)
+    """True when one of the item's texts needs a decision, or a reader has reported it."""
+    return bool(item.reports) or any(text.review_status in OPEN for text in item.texts)
 
 
 def positions(view: store.FilingView) -> list[Position]:

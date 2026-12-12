@@ -124,3 +124,18 @@ def conn(role_urls: dict[str, str]) -> Iterator[psycopg.Connection]:
     finally:
         connection.rollback()
         connection.close()
+
+
+@pytest.fixture
+def admin_conn(pg_url: str) -> Iterator[psycopg.Connection]:
+    """Connect as a superuser inside a transaction that is rolled back after the test.
+
+    For tests that must insert rows ``pipeline_rw`` can't, such as reader reports,
+    which only ``web_report`` inserts.
+    """
+    connection = psycopg.connect(pg_url)
+    try:
+        yield connection
+    finally:
+        connection.rollback()
+        connection.close()

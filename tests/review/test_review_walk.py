@@ -95,3 +95,27 @@ def test_next_after_an_unknown_filing_starts_at_the_queue(conn: psycopg.Connecti
     seeded = seed_filing(conn, OLD)
     unknown = Position("0000000000-00-000000", "decide")
     assert walk.next_after(conn, unknown) == Position(OLD, "item", seeded.item_ids[0])
+
+
+def test_walk_visits_reported_item_of_reviewed_filing(admin_conn: psycopg.Connection) -> None:
+    seeded = seed_filing(admin_conn, OLD, stage="published")
+    other = seed_filing(admin_conn, NEW, stage="published", filed_at="2026-01-11", cik="0000000002")
+    for filing in (seeded, other):
+        for item_id in filing.item_ids:
+            approve_all(admin_conn, item_id)
+    report = admin_conn.execute(
+        "insert into reader_reports (ballot_item_id, part, body) "
+        "values (%s, 'summary', 'The summary misstates the vote.') returning id",
+        (seeded.item_ids[1],),
+    ).fetchone()
+    assert report is not None
+    target = Position(OLD, "item", seeded.item_ids[1])
+
+    assert walk.first(admin_conn, OLD) == target
+    assert walk.next_after(admin_conn, None) == target
+    assert walk.next_after(admin_conn, Position(NEW, "decide")) == target
+
+    store.resolve_report(admin_conn, report[0], "fixed", "quinn", None)
+
+    assert walk.first(admin_conn, OLD) == Position(OLD, "decide")
+    assert walk.next_after(admin_conn, None) is None
