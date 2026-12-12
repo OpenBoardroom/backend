@@ -119,24 +119,72 @@ def test_meeting_without_published_items_hidden(admin_conn: psycopg.Connection) 
     assert admin_conn.execute("select count(*) from published_meetings").fetchone() == (0,)
 
 
-def test_only_latest_approved_text(admin_conn: psycopg.Connection) -> None:
-    item_id = _item(admin_conn, published=True)
-    for version, status in [(1, "approved"), (2, "approved"), (3, "pending")]:
-        admin_conn.execute(
+def _shown_texts(
+    conn: psycopg.Connection, versions: list[tuple[int, str]]
+) -> list[tuple[str, int, str, str]]:
+    """Insert summary versions with the given statuses; return what web_ro sees."""
+    item_id = _item(conn, published=True)
+    for version, status in versions:
+        conn.execute(
             """
             insert into item_texts (ballot_item_id, kind, version, body, origin, review_status)
             values (%s, 'summary', %s, %s, 'model', %s)
             """,
             (item_id, version, f"v{version}", status),
         )
-    _as_web_ro(admin_conn)
-
-    rows = admin_conn.execute(
-        "select kind, version, body from published_item_texts where ballot_item_id = %s",
+    _as_web_ro(conn)
+    rows = conn.execute(
+        """
+        select kind, version, body, review_status from published_item_texts
+        where ballot_item_id = %s
+        """,
         (item_id,),
     ).fetchall()
+    return [(str(k), int(v), str(b), str(r)) for k, v, b, r in rows]
 
-    assert rows == [("summary", 2, "v2")]
+
+def test_approved_text_shown(admin_conn: psycopg.Connection) -> None:
+    rows = _shown_texts(admin_conn, [(1, "approved")])
+
+    assert rows == [("summary", 1, "v1", "approved")]
+
+
+def test_pending_text_shown_when_none_approved(admin_conn: psycopg.Connection) -> None:
+    rows = _shown_texts(admin_conn, [(1, "pending")])
+
+    assert rows == [("summary", 1, "v1", "pending")]
+
+
+def test_newer_pending_does_not_replace_approved(admin_conn: psycopg.Connection) -> None:
+    rows = _shown_texts(admin_conn, [(1, "approved"), (2, "pending")])
+
+    assert rows == [("summary", 1, "v1", "approved")]
+
+
+def test_latest_approved_wins(admin_conn: psycopg.Connection) -> None:
+    rows = _shown_texts(admin_conn, [(1, "approved"), (2, "approved"), (3, "pending")])
+
+    assert rows == [("summary", 2, "v2", "approved")]
+
+
+def test_rejected_or_manual_latest_hides_unapproved(admin_conn: psycopg.Connection) -> None:
+    assert _shown_texts(admin_conn, [(1, "rejected")]) == []
+
+
+def test_manual_after_rejection_hides_unapproved(admin_conn: psycopg.Connection) -> None:
+    assert _shown_texts(admin_conn, [(1, "rejected"), (2, "needs_manual")]) == []
+
+
+def test_rejected_newer_keeps_approved(admin_conn: psycopg.Connection) -> None:
+    rows = _shown_texts(admin_conn, [(1, "approved"), (2, "rejected")])
+
+    assert rows == [("summary", 1, "v1", "approved")]
+
+
+def test_pending_after_rejection_shown(admin_conn: psycopg.Connection) -> None:
+    rows = _shown_texts(admin_conn, [(1, "rejected"), (2, "pending")])
+
+    assert rows == [("summary", 2, "v2", "pending")]
 
 
 def test_texts_of_unpublished_item_hidden(admin_conn: psycopg.Connection) -> None:
@@ -144,9 +192,10 @@ def test_texts_of_unpublished_item_hidden(admin_conn: psycopg.Connection) -> Non
     admin_conn.execute(
         """
         insert into item_texts (ballot_item_id, kind, version, body, origin, review_status)
-        values (%s, 'summary', 1, 'text', 'model', 'approved')
+        values (%s, 'summary', 1, 'text', 'model', 'approved'),
+               (%s, 'proponent_argument', 1, 'text', 'model', 'pending')
         """,
-        (item_id,),
+        (item_id, item_id),
     )
     _as_web_ro(admin_conn)
 

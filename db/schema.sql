@@ -1003,15 +1003,40 @@ CREATE VIEW public.published_disclosure_findings WITH (security_barrier='true') 
 --
 
 CREATE VIEW public.published_item_texts WITH (security_barrier='true') AS
- SELECT DISTINCT ON (t.ballot_item_id, t.kind) t.ballot_item_id,
-    t.kind,
-    t.version,
-    t.body,
-    t.origin
-   FROM (public.item_texts t
-     JOIN public.ballot_items bi ON ((bi.id = t.ballot_item_id)))
-  WHERE ((t.review_status = 'approved'::text) AND (bi.published_at IS NOT NULL))
-  ORDER BY t.ballot_item_id, t.kind, t.version DESC;
+ SELECT DISTINCT ON (c.ballot_item_id, c.kind) c.ballot_item_id,
+    c.kind,
+    c.version,
+    c.body,
+    c.origin,
+    c.review_status
+   FROM (( SELECT t.id,
+            t.ballot_item_id,
+            t.kind,
+            t.version,
+            t.body,
+            t.origin,
+            t.extraction_run_id,
+            t.review_status,
+            true AS is_approved
+           FROM public.item_texts t
+          WHERE (t.review_status = 'approved'::text)
+        UNION ALL
+         SELECT t.id,
+            t.ballot_item_id,
+            t.kind,
+            t.version,
+            t.body,
+            t.origin,
+            t.extraction_run_id,
+            t.review_status,
+            false AS is_approved
+           FROM public.item_texts t
+          WHERE ((t.review_status = 'pending'::text) AND (t.version = ( SELECT max(l.version) AS max
+                   FROM public.item_texts l
+                  WHERE ((l.ballot_item_id = t.ballot_item_id) AND (l.kind = t.kind)))))) c
+     JOIN public.ballot_items bi ON ((bi.id = c.ballot_item_id)))
+  WHERE (bi.published_at IS NOT NULL)
+  ORDER BY c.ballot_item_id, c.kind, c.is_approved DESC, c.version DESC;
 
 
 --

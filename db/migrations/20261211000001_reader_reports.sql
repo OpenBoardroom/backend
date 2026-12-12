@@ -45,7 +45,53 @@ $$;
 create trigger reader_reports_limit before insert on reader_reports
     for each row execute function reader_reports_limit();
 
+-- Texts publish with their review status (ADR-0006). Per item and kind: the latest approved
+-- version; otherwise the latest version when it is pending; otherwise nothing. A newer pending
+-- version never hides an approved one, and a rejected or needs_manual newest version hides
+-- only unapproved text. review_status is appended last so create or replace keeps the
+-- existing columns and web_ro's grant.
+create or replace view published_item_texts with (security_barrier) as
+select distinct on (c.ballot_item_id, c.kind)
+    c.ballot_item_id,
+    c.kind,
+    c.version,
+    c.body,
+    c.origin,
+    c.review_status
+from (
+    select t.*, true as is_approved
+    from item_texts t
+    where t.review_status = 'approved'
+    union all
+    select t.*, false as is_approved
+    from item_texts t
+    where t.review_status = 'pending'
+      and t.version = (
+          select max(l.version) from item_texts l
+          where l.ballot_item_id = t.ballot_item_id and l.kind = t.kind
+      )
+) c
+join ballot_items bi on bi.id = c.ballot_item_id
+where bi.published_at is not null
+order by c.ballot_item_id, c.kind, c.is_approved desc, c.version desc;
+
 -- migrate:down
+
+-- Restore the view from 20261121000003_published_views.sql. Dropping a column needs
+-- drop and create; web_ro's grant is restored with it.
+drop view published_item_texts;
+create view published_item_texts with (security_barrier) as
+select distinct on (t.ballot_item_id, t.kind)
+    t.ballot_item_id,
+    t.kind,
+    t.version,
+    t.body,
+    t.origin
+from item_texts t
+join ballot_items bi on bi.id = t.ballot_item_id
+where t.review_status = 'approved' and bi.published_at is not null
+order by t.ballot_item_id, t.kind, t.version desc;
+grant select on published_item_texts to web_ro;
 
 drop trigger reader_reports_limit on reader_reports;
 drop function reader_reports_limit();

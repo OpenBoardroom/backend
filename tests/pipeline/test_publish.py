@@ -56,7 +56,7 @@ def admin_conn(pg_url: str) -> Iterator[psycopg.Connection]:
         connection.close()
 
 
-def test_published_views_show_facts_and_only_approved_texts(
+def test_published_views_show_facts_and_texts_with_status(
     admin_conn: psycopg.Connection,
 ) -> None:
     seeded = seed_filing(admin_conn)
@@ -70,9 +70,18 @@ def test_published_views_show_facts_and_only_approved_texts(
     admin_conn.execute("set local role web_ro")
 
     items = admin_conn.execute("select number from published_ballot_items order by id").fetchall()
-    texts = admin_conn.execute("select ballot_item_id, kind from published_item_texts").fetchall()
+    texts = admin_conn.execute(
+        "select ballot_item_id, kind, review_status from published_item_texts"
+    ).fetchall()
     assert items == [("1",), ("2",)]
-    assert texts == [(seeded.item_ids[0], "summary")]
+    # The approved summary shows as approved; the seeded texts still pending show as pending.
+    assert (seeded.item_ids[0], "summary", "approved") in texts
+    assert {status for _, _, status in texts} <= {"approved", "pending"}
+    assert all(
+        status == "pending"
+        for item, kind, status in texts
+        if (item, kind) != (seeded.item_ids[0], "summary")
+    )
 
 
 def test_cli_publish_prints_counts(
