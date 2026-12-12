@@ -119,17 +119,18 @@ def test_resolve_report_command(
         main(["review", "resolve-report", "4", "--status", "open"])
 
 
+@pytest.mark.parametrize(("count", "expected"), [(1, ", 1 report"), (2, ", 2 reports")])
 def test_queue_prints_report_count(
-    env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], count: int, expected: str
 ) -> None:
     def fake(conn: psycopg.Connection) -> list[QueuedFiling]:
-        return [QueuedFiling(1, "0000000001-26-000001", "AAPL", "published", 0, 0, 0, 2)]
+        return [QueuedFiling(1, "0000000001-26-000001", "AAPL", "published", 0, 0, 0, count)]
 
     env.setattr(store, "queue", fake)
 
     assert main(["review", "queue"]) == 0
 
-    assert "2 reports" in capsys.readouterr().out.splitlines()[0]
+    assert capsys.readouterr().out.splitlines()[0].endswith(expected)
 
 
 def test_next_shows_reports(admin_conn: psycopg.Connection) -> None:

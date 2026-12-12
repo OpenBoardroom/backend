@@ -26,7 +26,11 @@ def _queue(conn: psycopg.Connection, args: argparse.Namespace, reviewer: str) ->
     queued = store.queue(conn)
     for q in queued:
         manual = f", {q.needs_manual} to write by hand" if q.needs_manual else ""
-        reports = f", {q.open_reports} reports" if q.open_reports else ""
+        reports = (
+            f", {q.open_reports} {'report' if q.open_reports == 1 else 'reports'}"
+            if q.open_reports
+            else ""
+        )
         print(
             f"{q.accession}  {q.ticker:6} {q.stage:9} {q.pending_texts:3} pending{manual}{reports}"
         )

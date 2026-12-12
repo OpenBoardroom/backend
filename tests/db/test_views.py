@@ -187,6 +187,10 @@ def test_pending_after_rejection_shown(admin_conn: psycopg.Connection) -> None:
     assert rows == [("summary", 2, "v2", "pending")]
 
 
+def test_pending_shown_only_when_latest(admin_conn: psycopg.Connection) -> None:
+    assert _shown_texts(admin_conn, [(1, "pending"), (2, "rejected")]) == []
+
+
 def test_texts_of_unpublished_item_hidden(admin_conn: psycopg.Connection) -> None:
     item_id = _item(admin_conn, published=False)
     admin_conn.execute(

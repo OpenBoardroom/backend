@@ -88,9 +88,11 @@ def _queue_order(conn: psycopg.Connection, at: str) -> tuple[list[str], list[str
     """Split the queue's accessions into those after ``at`` and those before it.
 
     ``at`` itself is in neither list. A filing that has left the queue (cleared,
-    say) keeps its place by ``filed_at``, as the queue orders it.
+    say) keeps its place by ``filed_at``, as the queue orders it; filings with open
+    reports come first, as the queue puts them first.
     """
-    accessions = [queued.accession for queued in store.queue(conn)]
+    queued = store.queue(conn)
+    accessions = [q.accession for q in queued]
     if at in accessions:
         index = accessions.index(at)
         return accessions[index + 1 :], accessions[:index]
@@ -100,7 +102,13 @@ def _queue_order(conn: psycopg.Connection, at: str) -> tuple[list[str], list[str
         (at, accessions),
     ).fetchall()
     later = {accession for (accession,) in rows}
-    return [a for a in accessions if a in later], [a for a in accessions if a not in later]
+    # Reported filings lead the queue whatever their filed_at, so they always come next.
+    reported = [q.accession for q in queued if q.open_reports]
+    rest = [q.accession for q in queued if not q.open_reports]
+    return (
+        reported + [a for a in rest if a in later],
+        [a for a in rest if a not in later],
+    )
 
 
 def next_after(conn: psycopg.Connection, at: Position | None) -> Position | None:

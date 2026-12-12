@@ -216,7 +216,7 @@ Stages after a run: `reconciled` (its results were written), `in_review` (a chec
 
 ### Review
 
-A person reviews every filing, but a text doesn't wait for that. Facts publish on passing checks, and a pending text is public with the label not yet checked. An approved text is never replaced: a newer version (after a regenerate) stays hidden until someone approves it, and a rejected newest version doesn't hide the approved one. a filing that failed a check stays `in_review` until a reviewer clears it. Set `OBR_REVIEWER` to your name for these commands. They need the database URL but not the EDGAR User-Agent.
+A person reviews every filing, but a text doesn't wait for that. Facts publish on passing checks, and a pending text is public with the label not yet checked. An approved text is never replaced: a newer version stays hidden until someone approves it, and a rejected newest version doesn't hide the approved one. A filing that failed a check stays `in_review` until a reviewer clears it. Set `OBR_REVIEWER` to your name for these commands. They need the database URL but not the EDGAR User-Agent.
 
 A typical pass:
 

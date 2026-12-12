@@ -67,6 +67,9 @@ def test_published_views_show_facts_and_texts_with_status(
         (seeded.item_ids[0],),
     )
 
+    all_texts = admin_conn.execute(
+        "select ballot_item_id, kind, review_status from item_texts"
+    ).fetchall()
     admin_conn.execute("set local role web_ro")
 
     items = admin_conn.execute("select number from published_ballot_items order by id").fetchall()
@@ -74,14 +77,14 @@ def test_published_views_show_facts_and_texts_with_status(
         "select ballot_item_id, kind, review_status from published_item_texts"
     ).fetchall()
     assert items == [("1",), ("2",)]
-    # The approved summary shows as approved; the seeded texts still pending show as pending.
-    assert (seeded.item_ids[0], "summary", "approved") in texts
-    assert {status for _, _, status in texts} <= {"approved", "pending"}
-    assert all(
-        status == "pending"
-        for item, kind, status in texts
-        if (item, kind) != (seeded.item_ids[0], "summary")
-    )
+    # The approved summary shows as approved; every other seeded text is pending and shown so.
+    approved = (seeded.item_ids[0], "summary", "approved")
+    assert approved in texts
+    others = [text for text in texts if text != approved]
+    assert others
+    assert {status for _, _, status in others} == {"pending"}
+    assert (seeded.item_ids[0], "summary") not in {(item, kind) for item, kind, _ in others}
+    assert sorted(texts) == sorted(all_texts)
 
 
 def test_cli_publish_prints_counts(
