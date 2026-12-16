@@ -26,7 +26,14 @@ def _queue(conn: psycopg.Connection, args: argparse.Namespace, reviewer: str) ->
     queued = store.queue(conn)
     for q in queued:
         manual = f", {q.needs_manual} to write by hand" if q.needs_manual else ""
-        print(f"{q.accession}  {q.ticker:6} {q.stage:9} {q.pending_texts:3} pending{manual}")
+        reports = (
+            f", {q.open_reports} {'report' if q.open_reports == 1 else 'reports'}"
+            if q.open_reports
+            else ""
+        )
+        print(
+            f"{q.accession}  {q.ticker:6} {q.stage:9} {q.pending_texts:3} pending{manual}{reports}"
+        )
     print(f"{len(queued)} filings in the queue")
     return 0
 
@@ -71,6 +78,17 @@ def _recorded(review_id: int | list[int]) -> int:
     return 0
 
 
+def _resolve_one(conn: psycopg.Connection, args: argparse.Namespace, reviewer: str) -> int:
+    store.resolve_report(conn, args.report_id, args.status, reviewer, args.note)
+    print(f"resolved report {args.report_id}")
+    return 0
+
+
+def _resolved_reports(count: int) -> int:
+    print(f"resolved {count} report{'s' if count != 1 else ''}")
+    return 0
+
+
 _DECISIONS: dict[str, Action] = {
     "approve": lambda c, a, r: _recorded(store.approve_text(c, a.text_id, r)),
     "approve-item": lambda c, a, r: _recorded(store.approve_item(c, a.item_id, r)),
@@ -84,6 +102,10 @@ _DECISIONS: dict[str, Action] = {
     "requeue": lambda c, a, r: _recorded(store.requeue(c, a.accession, r, a.reason)),
     "apply-change": lambda c, a, r: _recorded(store.apply_change(c, a.change_id, r, a.reason)),
     "reject-change": lambda c, a, r: _recorded(store.reject_change(c, a.change_id, r, a.reason)),
+    "resolve-report": lambda c, a, r: _resolve_one(c, a, r),
+    "resolve-reports": lambda c, a, r: _resolved_reports(
+        store.resolve_item_reports(c, a.item_id, a.status, r, a.note)
+    ),
 }
 
 
@@ -156,5 +178,15 @@ def register(subparsers: SubParsers) -> None:
     )
     for sub in (apply_change, reject_change):
         sub.add_argument("change_id", type=int)
+    resolve_one = add("resolve-report", "Resolve one reader report.", _DECISIONS["resolve-report"])
+    resolve_one.add_argument("report_id", type=int)
+    resolve_all = add(
+        "resolve-reports", "Resolve all of an item's open reader reports.",
+        _DECISIONS["resolve-reports"],
+    )  # fmt: skip
+    resolve_all.add_argument("item_id", type=int)
+    for sub in (resolve_one, resolve_all):
+        sub.add_argument("--status", required=True, choices=store.RESOLVE_STATUSES)
+        sub.add_argument("--note")
     for sub in (edit, reject, fix, fix_meeting, clear, requeue, apply_change, reject_change):
         sub.add_argument("--reason", required=True)

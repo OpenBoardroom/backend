@@ -1,10 +1,12 @@
 """Tests for the `obr review` commands; store calls are replaced, the parsing is real."""
 
+import io
+
 import psycopg
 import pytest
 
 from openboardroom.cli import main
-from openboardroom.review import store
+from openboardroom.review import session, store
 from openboardroom.review.store import FilingView, QueuedFiling, ReviewError
 
 
@@ -89,6 +91,66 @@ def test_cli_decisions_call_the_store(
     assert main(["review", *argv]) == 0
     assert calls == [expected]
     assert "recorded" in capsys.readouterr().out
+
+
+def test_resolve_report_command(
+    env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def one(conn: psycopg.Connection, *args: object) -> None:
+        calls.append(args)
+
+    def many(conn: psycopg.Connection, *args: object) -> int:
+        calls.append(args)
+        return 2
+
+    env.setattr(store, "resolve_report", one)
+    env.setattr(store, "resolve_item_reports", many)
+
+    assert main(["review", "resolve-report", "4", "--status", "fixed", "--note", "done"]) == 0
+    assert main(["review", "resolve-reports", "7", "--status", "spam"]) == 0
+
+    assert calls == [(4, "fixed", "quinn", "done"), (7, "spam", "quinn", None)]
+    out = capsys.readouterr().out
+    assert "resolved report 4" in out
+    assert "resolved 2 reports" in out
+    with pytest.raises(SystemExit):
+        main(["review", "resolve-report", "4", "--status", "open"])
+
+
+@pytest.mark.parametrize(("count", "expected"), [(1, ", 1 report"), (2, ", 2 reports")])
+def test_queue_prints_report_count(
+    env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], count: int, expected: str
+) -> None:
+    def fake(conn: psycopg.Connection) -> list[QueuedFiling]:
+        return [QueuedFiling(1, "0000000001-26-000001", "AAPL", "published", 0, 0, 0, count)]
+
+    env.setattr(store, "queue", fake)
+
+    assert main(["review", "queue"]) == 0
+
+    assert capsys.readouterr().out.splitlines()[0].endswith(expected)
+
+
+def test_next_shows_reports(admin_conn: psycopg.Connection) -> None:
+    from review_seed import seed_filing
+
+    item = seed_filing(admin_conn).item_ids[1]
+    admin_conn.execute(
+        "insert into reader_reports (ballot_item_id, part, body, source_url) "
+        "values (%s, 'summary', 'The vote is wrong <b>.', 'https://x.example/doc')",
+        (item,),
+    )
+    out = io.StringIO()
+
+    session.run(admin_conn, "quinn", lambda prompt: (_ for _ in ()).throw(EOFError), out)
+
+    shown = out.getvalue()
+    assert "[report" in shown and "The vote is wrong <b>." in shown
+    assert "https://x.example/doc" in shown
+    item_two = shown.index("Item 2")
+    assert item_two < shown.index("[report") < shown.index("summary v1", item_two)
 
 
 def test_cli_show_unknown_and_known(

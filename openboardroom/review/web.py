@@ -222,7 +222,7 @@ def _position_page(conn: psycopg.Connection, app: App, at: Position, error: str 
         if item is None:
             raise _NotFound(f"No item {at.item_id} in filing {at.accession}.")
         texts = [
-            pages.text_block(t, n, pages.text_actions(t, frame))
+            pages.text_block(t, n, pages.text_actions(t, frame, reported=bool(item.reports)))
             for n, t in enumerate(item.texts, start=1)
         ]
         actions = pages.approve_item_form(item, frame) + pages.fix_form(
@@ -266,6 +266,26 @@ def _edit(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) 
         )
 
 
+def _correct(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) -> object:
+    """Correct an approved text, only while a reader's report on its item is open."""
+    text_id = int(match[1])
+    with conn.transaction():
+        row = conn.execute(
+            "select t.review_status, t.version = (select max(version) from item_texts "
+            "where ballot_item_id = t.ballot_item_id and kind = t.kind), "
+            "(select count(*) from reader_reports r where r.ballot_item_id = t.ballot_item_id "
+            "and r.status = 'open') from item_texts t where t.id = %s",
+            (text_id,),
+        ).fetchone()
+        if row is None or not row[1] or row[0] != "approved":
+            raise store.ReviewError(f"text {text_id} is not an approved text to correct")
+        if not row[2]:
+            raise store.ReviewError(f"the item of text {text_id} has no open reports")
+        return store.edit_text(
+            conn, text_id, _field(form, "body"), app.reviewer, _field(form, "reason")
+        )
+
+
 def _approve_item(conn: psycopg.Connection, app: App, match: re.Match[str], form: Form) -> object:
     """Approve exactly the texts the page displayed, all or none."""
     item_id = int(match[1])
@@ -289,6 +309,13 @@ _ACTIONS: list[tuple[re.Pattern[str], Action]] = [
     (re.compile(r"/text/([0-9]+)/reject"),
      lambda c, a, m, f: store.reject_text(c, int(m[1]), a.reviewer, _field(f, "reason"))),
     (re.compile(r"/text/([0-9]+)/edit"), _edit),
+    (re.compile(r"/text/([0-9]+)/correct"), _correct),
+    (re.compile(r"/report/([0-9]+)/resolve"),
+     lambda c, a, m, f: store.resolve_report(c, int(m[1]), _field(f, "status"), a.reviewer,
+                                             _field(f, "note"))),
+    (re.compile(r"/item/([0-9]+)/reports/resolve"),
+     lambda c, a, m, f: store.resolve_item_reports(c, int(m[1]), _field(f, "status"), a.reviewer,
+                                                   _field(f, "note"))),
     (re.compile(r"/item/([0-9]+)/approve"), _approve_item),
     (re.compile(r"/item/([0-9]+)/fix"),
      lambda c, a, m, f: store.fix_item(c, int(m[1]), _field(f, "field"), _field(f, "value"),

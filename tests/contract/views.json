@@ -55,7 +55,8 @@
     "kind",
     "version",
     "body",
-    "origin"
+    "origin",
+    "review_status"
   ],
   "published_vote_results": [
     "id",

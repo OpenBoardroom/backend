@@ -6,7 +6,7 @@ keeps what they decided.
 
 import copy
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
@@ -51,6 +51,14 @@ _PENDING_CHANGES = """
     select count(*) from pending_changes pc join meetings pm on pm.id = pc.meeting_id
     where pm.proxy_filing_id = f.id and pc.status = 'pending'
 """
+# Open reader reports on the items of filing ``f``.
+_OPEN_REPORTS = """
+    from reader_reports rr
+    join ballot_items rb on rb.id = rr.ballot_item_id
+    join meetings rm on rm.id = rb.meeting_id
+    where rm.proxy_filing_id = f.id and rr.status = 'open'
+"""
+RESOLVE_STATUSES = ("fixed", "no_change", "spam")
 
 
 class ReviewError(Exception):
@@ -69,6 +77,7 @@ class QueuedFiling:
         pending_texts: Latest-version texts still pending.
         needs_manual: Latest-version texts rejected twice, waiting to be written by hand.
         pending_changes: Changes from supplements waiting for a decision.
+        open_reports: Reader reports on the filing's items, not yet resolved.
     """
 
     filing_id: int
@@ -78,6 +87,7 @@ class QueuedFiling:
     pending_texts: int
     needs_manual: int
     pending_changes: int = 0
+    open_reports: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,6 +103,25 @@ class TextView:
 
 
 @dataclass(frozen=True)
+class Report:
+    """A reader's report that something on an item is wrong.
+
+    Attributes:
+        id: The report.
+        part: ``summary``, ``proponent_argument``, ``board_argument``, or ``facts``.
+        body: What the reader wrote. Untrusted text.
+        source_url: A link the reader gave, or None. Untrusted; never render it as a link.
+        received_at: When it arrived.
+    """
+
+    id: int
+    part: str
+    body: str
+    source_url: str | None
+    received_at: datetime
+
+
+@dataclass(frozen=True)
 class ItemView:
     """One ballot item as a reviewer sees it.
 
@@ -103,6 +132,7 @@ class ItemView:
         nominees: Director nominees, in order.
         texts: The latest version of each text kind, summary first.
         published: True when its facts are public.
+        reports: Its open reader reports, oldest first.
     """
 
     id: int
@@ -111,6 +141,7 @@ class ItemView:
     nominees: list[str]
     texts: list[TextView]
     published: bool
+    reports: list[Report] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -175,21 +206,24 @@ class FilingView:
 def queue(conn: psycopg.Connection) -> list[QueuedFiling]:
     """List filings waiting for review, oldest filing first.
 
-    A filing waits when it is ``in_review``, or when it is ``checked`` or
-    ``published`` and a latest-version text is pending or needs manual writing.
+    A filing waits when it is ``in_review``, when it is ``checked`` or
+    ``published`` and a latest-version text is pending or needs manual writing,
+    or when one of its items has an open reader report.
 
     Args:
         conn: Database connection.
 
     Returns:
-        The queue, by ``filed_at`` and then id.
+        The queue: filings with an open report first, by their oldest open
+        report; then the rest by ``filed_at`` and then id.
     """
     rows = conn.execute(
         f"""
         select f.id, f.accession, c.ticker, f.stage,
                count(t.id) filter (where t.review_status = 'pending') as pending,
                count(t.id) filter (where t.review_status = 'needs_manual') as manual,
-               ({_PENDING_CHANGES}) as changes
+               ({_PENDING_CHANGES}) as changes,
+               (select count(*) {_OPEN_REPORTS}) as reports
         from filings f
         join companies c on c.id = f.company_id
         left join meetings m on m.proxy_filing_id = f.id
@@ -200,7 +234,8 @@ def queue(conn: psycopg.Connection) -> list[QueuedFiling]:
         having f.stage = 'in_review'
             or count(t.id) filter (where t.review_status in ('pending', 'needs_manual')) > 0
             or ({_PENDING_CHANGES}) > 0
-        order by f.filed_at, f.id
+            or (select count(*) {_OPEN_REPORTS}) > 0
+        order by (select min(rr.received_at) {_OPEN_REPORTS}) nulls last, f.filed_at, f.id
         """
     ).fetchall()
     return [QueuedFiling(*row) for row in rows]
@@ -327,6 +362,11 @@ def _item_view(cursor: psycopg.Cursor[dict[str, Any]], row: dict[str, Any]) -> I
     texts = cursor.execute(
         f"select * from ({_LATEST_TEXTS}) t where t.ballot_item_id = %s", (row["id"],)
     ).fetchall()
+    reports = cursor.execute(
+        "select id, part, body, source_url, received_at from reader_reports "
+        "where ballot_item_id = %s and status = 'open' order by received_at, id",
+        (row["id"],),
+    ).fetchall()
     return ItemView(
         row["id"],
         row["number"],
@@ -337,6 +377,7 @@ def _item_view(cursor: psycopg.Cursor[dict[str, Any]], row: dict[str, Any]) -> I
             for t in sorted(texts, key=lambda t: _KIND_ORDER[t["kind"]])
         ],
         row["published_at"] is not None,
+        [Report(*r.values()) for r in reports],
     )
 
 
@@ -1079,3 +1120,74 @@ def reject_change(conn: psycopg.Connection, change_id: int, reviewer: str, reaso
         )  # fmt: skip
         _decide(conn, change, "rejected", review_id)
         return review_id
+
+
+def _resolution(status: str, note: str | None) -> str | None:
+    if status not in RESOLVE_STATUSES:
+        raise ReviewError(
+            f"a report resolves to one of {', '.join(RESOLVE_STATUSES)}, not {status!r}"
+        )
+    return note.strip() or None if note else None
+
+
+def resolve_report(
+    conn: psycopg.Connection, report_id: int, status: str, reviewer: str, note: str | None
+) -> None:
+    """Resolve one open reader report.
+
+    Reports are not written to ``reviews`` (its decisions are a closed list tied
+    to a filing); the report row keeps who resolved it and when.
+
+    Args:
+        conn: Database connection.
+        report_id: The report.
+        status: ``fixed``, ``no_change``, or ``spam``.
+        reviewer: Who decided.
+        note: An optional note on the decision.
+
+    Raises:
+        ReviewError: For an unknown or already resolved report, or a status that
+            isn't one of the three. Nothing is written.
+    """
+    note = _resolution(status, note)
+    with conn.transaction():
+        row = conn.execute(
+            "select status from reader_reports where id = %s for update", (report_id,)
+        ).fetchone()
+        if row is None:
+            raise ReviewError(f"no report with id {report_id}")
+        if row[0] != "open":
+            raise ReviewError(f"report {report_id} is already resolved ({row[0]})")
+        conn.execute(
+            "update reader_reports set status = %s, resolved_by = %s, resolved_at = now(), "
+            "note = %s where id = %s",
+            (status, reviewer, note, report_id),
+        )
+
+
+def resolve_item_reports(
+    conn: psycopg.Connection, item_id: int, status: str, reviewer: str, note: str | None
+) -> int:
+    """Resolve every open reader report on an item the same way.
+
+    Args:
+        conn: Database connection.
+        item_id: The ballot item.
+        status: ``fixed``, ``no_change``, or ``spam``.
+        reviewer: Who decided.
+        note: An optional note on the decision.
+
+    Returns:
+        How many reports it resolved; zero when none were open.
+
+    Raises:
+        ReviewError: For a status that isn't one of the three.
+    """
+    note = _resolution(status, note)
+    with conn.transaction():
+        cursor = conn.execute(
+            "update reader_reports set status = %s, resolved_by = %s, resolved_at = now(), "
+            "note = %s where ballot_item_id = %s and status = 'open'",
+            (status, reviewer, note, item_id),
+        )
+        return cursor.rowcount

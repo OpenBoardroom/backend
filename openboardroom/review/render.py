@@ -1,6 +1,7 @@
 """Plain-text rendering of a filing for review in a terminal."""
 
 import json
+import unicodedata
 from typing import Any
 from urllib.parse import quote
 
@@ -9,6 +10,26 @@ from openboardroom.review.store import ChangeView, FilingView, ItemView
 # Spec §8.4: the two arguments stay within a quarter of each other's length.
 _UNEVEN_SHARE = 0.25
 _FRAGMENT_WORDS = 4
+
+
+_NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def visible(value: str) -> str:
+    """Show control, format and line-separator characters as escapes.
+
+    Untrusted text (a reader's report) must not forge lines, move the cursor or
+    plant a terminal hyperlink. Ordinary text passes through unchanged.
+    """
+
+    def one(c: str) -> str:
+        if unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp"):
+            return c
+        if c in _NAMED:
+            return _NAMED[c]
+        return f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}"
+
+    return "".join(one(c) for c in value)
 
 
 def quote_link(source_url: str, text: str) -> str:
@@ -92,6 +113,10 @@ def item(view: ItemView, source_url: str) -> str:
     lines += _quote("source", f["source_quote"], source_url)
     lines += _quote("recommendation", f["recommendation_quote"], source_url)
     lines += _quote("vote standard", f["vote_standard_quote"], source_url)
+    for report in view.reports:
+        lines.append(f"  [report {report.id}] {report.part}: {visible(report.body)}")
+        if report.source_url:
+            lines.append(f"    link given: {visible(report.source_url)}")
     for text in view.texts:
         lines.append(
             f"  [{text.id}] {text.kind} v{text.version} {text.origin} {text.review_status}: "

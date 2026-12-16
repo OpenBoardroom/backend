@@ -18,6 +18,7 @@ ROLE_PASSWORDS = {
     "pipeline_rw": "pipeline_rw_test",
     "web_ro": "web_ro_test",
     "backup_ro": "backup_ro_test",
+    "web_report": "web_report_test",
 }
 
 Dbmate = Callable[..., subprocess.CompletedProcess[str]]
@@ -97,7 +98,7 @@ def pg_url(dbmate: Dbmate, pg_container: PostgresContainer) -> Iterator[str]:
 
 @pytest.fixture(scope="session")
 def role_urls(pg_url: str) -> dict[str, str]:
-    """Map each application role (``pipeline_rw``, ``web_ro``, ``backup_ro``) to its login URL."""
+    """Map each application role to its login URL."""
     return {
         role: with_credentials(pg_url, role, password) for role, password in ROLE_PASSWORDS.items()
     }
@@ -118,6 +119,21 @@ def admin_url_for(pg_url: str) -> Callable[[str], str]:
 def conn(role_urls: dict[str, str]) -> Iterator[psycopg.Connection]:
     """Connect as ``pipeline_rw`` inside a transaction that is rolled back after the test."""
     connection = psycopg.connect(role_urls["pipeline_rw"])
+    try:
+        yield connection
+    finally:
+        connection.rollback()
+        connection.close()
+
+
+@pytest.fixture
+def admin_conn(pg_url: str) -> Iterator[psycopg.Connection]:
+    """Connect as a superuser inside a transaction that is rolled back after the test.
+
+    For tests that must insert rows ``pipeline_rw`` can't, such as reader reports,
+    which only ``web_report`` inserts.
+    """
+    connection = psycopg.connect(pg_url)
     try:
         yield connection
     finally:

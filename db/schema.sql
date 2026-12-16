@@ -15,6 +15,25 @@ SET xmloption = content;
 SET client_min_messages = warning;
 SET row_security = off;
 
+--
+-- Name: reader_reports_limit(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.reader_reports_limit() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+begin
+    if (select count(*) from public.reader_reports
+        where ballot_item_id = new.ballot_item_id and status = 'open') >= 20
+       or (select count(*) from public.reader_reports where status = 'open') >= 2000 then
+        raise exception 'report limit reached';
+    end if;
+    return new;
+end;
+$$;
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -984,15 +1003,40 @@ CREATE VIEW public.published_disclosure_findings WITH (security_barrier='true') 
 --
 
 CREATE VIEW public.published_item_texts WITH (security_barrier='true') AS
- SELECT DISTINCT ON (t.ballot_item_id, t.kind) t.ballot_item_id,
-    t.kind,
-    t.version,
-    t.body,
-    t.origin
-   FROM (public.item_texts t
-     JOIN public.ballot_items bi ON ((bi.id = t.ballot_item_id)))
-  WHERE ((t.review_status = 'approved'::text) AND (bi.published_at IS NOT NULL))
-  ORDER BY t.ballot_item_id, t.kind, t.version DESC;
+ SELECT DISTINCT ON (c.ballot_item_id, c.kind) c.ballot_item_id,
+    c.kind,
+    c.version,
+    c.body,
+    c.origin,
+    c.review_status
+   FROM (( SELECT t.id,
+            t.ballot_item_id,
+            t.kind,
+            t.version,
+            t.body,
+            t.origin,
+            t.extraction_run_id,
+            t.review_status,
+            true AS is_approved
+           FROM public.item_texts t
+          WHERE (t.review_status = 'approved'::text)
+        UNION ALL
+         SELECT t.id,
+            t.ballot_item_id,
+            t.kind,
+            t.version,
+            t.body,
+            t.origin,
+            t.extraction_run_id,
+            t.review_status,
+            false AS is_approved
+           FROM public.item_texts t
+          WHERE ((t.review_status = 'pending'::text) AND (t.version = ( SELECT max(l.version) AS max
+                   FROM public.item_texts l
+                  WHERE ((l.ballot_item_id = t.ballot_item_id) AND (l.kind = t.kind)))))) c
+     JOIN public.ballot_items bi ON ((bi.id = c.ballot_item_id)))
+  WHERE (bi.published_at IS NOT NULL)
+  ORDER BY c.ballot_item_id, c.kind, c.is_approved DESC, c.version DESC;
 
 
 --
@@ -1102,6 +1146,43 @@ CREATE VIEW public.published_vote_results WITH (security_barrier='true') AS
      JOIN public.filings f ON ((f.id = vr.source_filing_id)))
      LEFT JOIN public.nominees n ON ((n.id = vr.nominee_id)))
   WHERE ((vr.published_at IS NOT NULL) AND (bi.published_at IS NOT NULL));
+
+
+--
+-- Name: reader_reports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.reader_reports (
+    id bigint NOT NULL,
+    ballot_item_id bigint NOT NULL,
+    part text NOT NULL,
+    body text NOT NULL,
+    source_url text,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    resolved_by text,
+    resolved_at timestamp with time zone,
+    note text,
+    CONSTRAINT reader_reports_body_check CHECK (((char_length(body) >= 10) AND (char_length(body) <= 2000))),
+    CONSTRAINT reader_reports_check CHECK (((status = 'open'::text) = (resolved_at IS NULL))),
+    CONSTRAINT reader_reports_part_check CHECK ((part = ANY (ARRAY['summary'::text, 'proponent_argument'::text, 'board_argument'::text, 'facts'::text]))),
+    CONSTRAINT reader_reports_source_url_check CHECK (((char_length(source_url) <= 500) AND (source_url ~~ 'https://%'::text))),
+    CONSTRAINT reader_reports_status_check CHECK ((status = ANY (ARRAY['open'::text, 'fixed'::text, 'no_change'::text, 'spam'::text])))
+);
+
+
+--
+-- Name: reader_reports_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.reader_reports ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.reader_reports_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
 
 
 --
@@ -1433,6 +1514,14 @@ ALTER TABLE ONLY public.pending_changes
 
 
 --
+-- Name: reader_reports reader_reports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.reader_reports
+    ADD CONSTRAINT reader_reports_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: reviews reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1584,6 +1673,13 @@ CREATE INDEX pending_changes_meeting_id_idx ON public.pending_changes USING btre
 
 
 --
+-- Name: reader_reports_open_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX reader_reports_open_idx ON public.reader_reports USING btree (ballot_item_id) WHERE (status = 'open'::text);
+
+
+--
 -- Name: reviews_ballot_item_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1595,6 +1691,13 @@ CREATE INDEX reviews_ballot_item_id_idx ON public.reviews USING btree (ballot_it
 --
 
 CREATE INDEX reviews_filing_id_idx ON public.reviews USING btree (filing_id);
+
+
+--
+-- Name: reader_reports reader_reports_limit; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER reader_reports_limit BEFORE INSERT ON public.reader_reports FOR EACH ROW EXECUTE FUNCTION public.reader_reports_limit();
 
 
 --
@@ -1902,6 +2005,14 @@ ALTER TABLE ONLY public.pending_changes
 
 
 --
+-- Name: reader_reports reader_reports_ballot_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.reader_reports
+    ADD CONSTRAINT reader_reports_ballot_item_id_fkey FOREIGN KEY (ballot_item_id) REFERENCES public.ballot_items(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: reviews reviews_ballot_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1988,4 +2099,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261130000005'),
     ('20261201000001'),
     ('20261204000001'),
-    ('20261204000002');
+    ('20261204000002'),
+    ('20261211000001');
