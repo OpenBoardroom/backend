@@ -151,7 +151,7 @@ The 2027 season covers the S&P 500 (spec `2026-12-18-sp500-2027-season-design.md
 2. `obr discover --since <last run's --until> --until <today>`.
 3. `obr fetch`.
 4. `obr extract --submit`, `obr supplements --submit`, `obr reconcile --submit` and `obr procedures --submit`. Batches finish within 24 hours; later, run each with `--collect`.
-5. `obr publish` after the extraction collect.
+5. `obr publish`, after all the `--collect` steps (extraction, supplements, reconcile, procedures, as applicable). It makes public both `checked` proxies and `reconciled` results, so no week's results wait for the next week.
 6. Review (see the plan below).
 
 **First run (January 2027):** sync, then `obr discover --since 2026-10-01 --until <run day>`, then `obr fetch`. Proxies for January and February 2027 meetings are filed from about November, so October 1 reaches them. An earlier start would also keep fall-2026 proxies of S&P 500-only companies: extraction pays for each (about $0.32) before setting it `out_of_scope`. A few may still arrive.
@@ -159,7 +159,7 @@ The 2027 season covers the S&P 500 (spec `2026-12-18-sp500-2027-season-design.md
 **Refreshing the list.** `data/companies.csv` holds the S&P 500 as a snapshot dated 2027-01-01 (`dates_approximate`; the current list is IVV holdings as of 2026-12-17). Refresh it in January and again before March:
 
 ```sh
-uv run obr companies holdings PATH --index sp500 --start 2027-01-01 [--alias "BRK B=BRK-B" --alias "BF B=BF-B"] [--csv data/companies.csv]
+uv run --env-file .env obr companies holdings PATH --index sp500 --start 2027-01-01 [--alias "BRK B=BRK-B" --alias "BF B=BF-B"] [--csv data/companies.csv]
 ```
 
 It prints rows to stdout. Update `data/companies.csv` and its header by hand, then sync. Index changes during 2027 are recorded by hand too: an `end_date` for a company that leaves, a new row for one that joins.
@@ -170,7 +170,7 @@ It prints rows to stdout. Update `data/companies.csv` and its header by hand, th
 
 **Review plan** (spec §4; about 500 proxies and 2,800 items, about 950 of them shareholder proposals, **estimate from 2026**):
 
-- Publish weekly, after each extraction collect.
+- Publish weekly, after that week's collects.
 - Clear `in_review` filings within the week.
 - Check shareholder proposals before their meetings.
 - Leave routine management texts for when time allows. They stay labelled "not yet checked".
