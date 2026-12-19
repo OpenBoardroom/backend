@@ -1,7 +1,7 @@
 """Tests for the dashboard's walk order (BR-71)."""
 
 import psycopg
-from review_seed import seed_filing
+from review_seed import items, seed_filing
 from review_web_seed import add_nominee_change, approve_all
 
 from openboardroom.review import store, walk
@@ -33,9 +33,10 @@ def test_next_after_moves_to_next_filing_in_queue_order(conn: psycopg.Connection
     old = seed_filing(conn, OLD, filed_at="2026-01-10")
     new = seed_filing(conn, NEW, filed_at="2026-01-11")
 
-    assert walk.next_after(conn, None) == Position(OLD, "item", old.item_ids[0])
-    assert walk.next_after(conn, Position(OLD, "item", old.item_ids[1])) == Position(
-        NEW, "item", new.item_ids[0]
+    # Within a filing the shareholder proposal (item 2) comes before the election.
+    assert walk.next_after(conn, None) == Position(OLD, "item", old.item_ids[1])
+    assert walk.next_after(conn, Position(OLD, "item", old.item_ids[0])) == Position(
+        NEW, "item", new.item_ids[1]
     )
 
 
@@ -74,14 +75,18 @@ def test_first_is_decide_when_filing_has_nothing_open(conn: psycopg.Connection) 
     assert walk.first(conn, OLD) == Position(OLD, "decide")
 
 
-def test_previous_item_stays_in_filing(conn: psycopg.Connection) -> None:
-    seeded = seed_filing(conn, OLD)
+def test_previous_item_stays_in_filing_in_the_order_shown(conn: psycopg.Connection) -> None:
+    # Shareholder item 4 is shown before management item 1, so Previous steps back that way.
+    management, shareholder = items()
+    shareholder["number"] = 4
+    seeded = seed_filing(conn, OLD, stage="in_review", item_list=[management, shareholder])
     view = _load(conn, OLD)
-    first, second = seeded.item_ids
+    item1, item4 = seeded.item_ids
 
-    assert walk.previous_item(view, Position(OLD, "item", second)) == Position(OLD, "item", first)
-    assert walk.previous_item(view, Position(OLD, "item", first)) is None
-    assert walk.previous_item(view, Position(OLD, "changes")) == Position(OLD, "item", second)
+    assert walk.previous_item(view, Position(OLD, "item", item4)) is None
+    assert walk.previous_item(view, Position(OLD, "item", item1)) == Position(OLD, "item", item4)
+    assert walk.previous_item(view, Position(OLD, "changes")) == Position(OLD, "item", item1)
+    assert walk.previous_item(view, Position(OLD, "decide")) == Position(OLD, "item", item1)
 
 
 def test_parse_round_trips_and_rejects_junk() -> None:
@@ -94,7 +99,7 @@ def test_parse_round_trips_and_rejects_junk() -> None:
 def test_next_after_an_unknown_filing_starts_at_the_queue(conn: psycopg.Connection) -> None:
     seeded = seed_filing(conn, OLD)
     unknown = Position("0000000000-00-000000", "decide")
-    assert walk.next_after(conn, unknown) == Position(OLD, "item", seeded.item_ids[0])
+    assert walk.next_after(conn, unknown) == Position(OLD, "item", seeded.item_ids[1])
 
 
 def test_walk_visits_reported_item_of_reviewed_filing(admin_conn: psycopg.Connection) -> None:

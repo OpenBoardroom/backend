@@ -34,7 +34,12 @@ def _queue(conn: psycopg.Connection, args: argparse.Namespace, reviewer: str) ->
         print(
             f"{q.accession}  {q.ticker:6} {q.stage:9} {q.pending_texts:3} pending{manual}{reports}"
         )
-    print(f"{len(queued)} filings in the queue")
+    counts = store.queue_counts(conn, store.new_york_today())
+    print(
+        f"{len(queued)} filings in the queue: {counts.in_review} in review, "
+        f"{counts.shareholder_soon} unchecked shareholder-proposal texts with a meeting in "
+        f"the next 30 days, {counts.unchecked} unchecked texts in all"
+    )
     return 0
 
 

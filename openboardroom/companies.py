@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -18,6 +19,10 @@ CIKS_CSV_COLUMNS = ["ticker", "cik", "valid_from", "valid_to", "note"]
 # valid_from for a current CIK with no row in the CIK file: in use since before
 # coverage began, start not recorded (see the company_ciks.valid_from comment).
 UNRECORDED_VALID_FROM = date(1900, 1, 1)
+# Indexes whose members are covered. A company is covered on a date if any of
+# its memberships in these indexes spans it, so a company joining the S&P 500
+# from the S&P 100's coverage (or leaving) doesn't need special handling.
+COVERED_INDEXES: tuple[str, ...] = ("sp100", "sp500")
 
 
 class SubParsers(Protocol):
@@ -121,6 +126,20 @@ class CoveredCompany:
     membership_end: date | None
     ciks: list[CikRange]
     memberships: list[MembershipRange]
+
+
+def ticker_key(ticker: str) -> str:
+    """Normalize a ticker so lists that spell class shares differently match.
+
+    EDGAR writes class shares with a dash (BRK-B); other lists use a dot (BRK.B).
+
+    Args:
+        ticker: Ticker as any list writes it.
+
+    Returns:
+        The stripped, upper-case ticker with dots as dashes.
+    """
+    return ticker.strip().upper().replace(".", "-")
 
 
 def _pad_cik(raw: str) -> str:
@@ -357,13 +376,16 @@ def sync_companies(
 
 
 def covered_companies(
-    conn: psycopg.Connection, index: str, start: date, end: date
+    conn: psycopg.Connection, indexes: Sequence[str], start: date, end: date
 ) -> list[CoveredCompany]:
-    """List companies whose membership in `index` overlaps `start`..`end` inclusive.
+    """List companies with a membership in any of `indexes` overlapping `start`..`end`.
+
+    The window is inclusive. Memberships of every listed index are pooled per
+    company.
 
     Args:
         conn: Database connection.
-        index: Index name (`sp100` or `sp500`).
+        indexes: Index names (`sp100`, `sp500`) whose members are covered.
         start: First day of the window.
         end: Last day of the window.
 
@@ -377,13 +399,13 @@ def covered_companies(
         select c.id, c.cik, c.ticker, min(m.start_date),
             case when bool_or(m.end_date is null) then null else max(m.end_date) end
         from index_memberships m join companies c on c.id = m.company_id
-        where m.index_name = %s
+        where m.index_name = any(%s)
           and m.start_date <= %s
           and (m.end_date is null or m.end_date >= %s)
         group by c.id
         order by c.ticker
         """,
-        (index, end, start),
+        (list(indexes), end, start),
     ).fetchall()
     ranges: dict[int, list[CikRange]] = {}
     for company_id, cik, valid_from, valid_to in conn.execute(
@@ -402,12 +424,12 @@ def covered_companies(
         """
         select company_id, start_date, end_date from index_memberships
         where company_id = any(%s)
-          and index_name = %s
+          and index_name = any(%s)
           and start_date <= %s
           and (end_date is null or end_date >= %s)
         order by start_date
         """,
-        ([c[0] for c in companies], index, end, start),
+        ([c[0] for c in companies], list(indexes), end, start),
     ).fetchall():
         memberships.setdefault(company_id, []).append(MembershipRange(start_date, end_date))
     return [
@@ -450,3 +472,11 @@ def register(subparsers: SubParsers) -> None:
         help=f"Company CIKs CSV to load (default: {DEFAULT_CIKS_CSV})",
     )
     sync.set_defaults(func=_run_sync)
+    holdings = actions.add_parser(
+        "holdings",
+        help="Print companies-CSV rows for an iShares holdings file (nothing is written).",
+    )
+    # Imported here because holdings.py imports this module.
+    from openboardroom.holdings import add_arguments
+
+    add_arguments(holdings)

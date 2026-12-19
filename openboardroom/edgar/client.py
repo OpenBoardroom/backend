@@ -55,8 +55,26 @@ def _retryable(status: int) -> bool:
     return status == 429 or status >= 500
 
 
+def request_summary(requests: int, seconds: float) -> str:
+    """Describe how many EDGAR requests a run sent and how fast.
+
+    Args:
+        requests: Requests sent, retries included.
+        seconds: Wall time of the run.
+
+    Returns:
+        A line like ``EDGAR: 120 requests in 15 s (8.0 per second)``.
+    """
+    rate = requests / seconds if seconds > 0 else 0.0
+    return f"EDGAR: {requests} requests in {seconds:.0f} s ({rate:.1f} per second)"
+
+
 class EdgarClient:
-    """Rate-limited EDGAR client that sends the configured User-Agent."""
+    """Rate-limited EDGAR client that sends the configured User-Agent.
+
+    Attributes:
+        requests_made: HTTP requests sent so far, retries included.
+    """
 
     def __init__(
         self,
@@ -76,6 +94,7 @@ class EdgarClient:
         """
         self._limiter = limiter or RateLimiter(settings.edgar_max_rps)
         self._sleep = sleep
+        self.requests_made = 0
         self._http = httpx.Client(
             transport=transport,
             headers={"User-Agent": settings.edgar_user_agent},
@@ -179,6 +198,7 @@ class EdgarClient:
             if attempt:
                 self._sleep(BACKOFF_SECONDS[attempt - 1])
             self._limiter.wait()
+            self.requests_made += 1
             try:
                 response = self._http.get(url)
             except httpx.TransportError as exc:

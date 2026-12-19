@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -11,13 +12,15 @@ from typing import Any, Literal, cast
 import psycopg
 
 from openboardroom.companies import (
+    COVERED_INDEXES,
     CikRange,
     MembershipRange,
     SubParsers,
     covered_companies,
+    ticker_key,
 )
 from openboardroom.config import Settings
-from openboardroom.edgar import EdgarClient, EdgarError
+from openboardroom.edgar import EdgarClient, EdgarError, request_summary
 from openboardroom.pipeline.edgar_rows import Row, fill_item_tags, insert_filing, is_results_form
 from openboardroom.pipeline.results_gaps import find_gaps, resolve_found
 from openboardroom.quality.notes import record_note
@@ -185,17 +188,12 @@ def _submissions(client: EdgarClient, cik: str, start: date) -> list[Row]:
     return rows
 
 
-def _ticker_key(ticker: str) -> str:
-    # EDGAR writes class shares with a dash (BRK-B); other lists use a dot (BRK.B).
-    return ticker.strip().upper().replace(".", "-")
-
-
 def _edgar_ciks_by_ticker(client: EdgarClient) -> dict[str, str]:
     """Map normalized tickers to 10-digit CIKs from EDGAR's company tickers file."""
     ciks: dict[str, str] = {}
     for entry in client.company_tickers().values():
         try:
-            ciks[_ticker_key(str(entry["ticker"]))] = f"{int(entry['cik_str']):010d}"
+            ciks[ticker_key(str(entry["ticker"]))] = f"{int(entry['cik_str']):010d}"
         except (KeyError, TypeError, ValueError):
             raise EdgarError(
                 f"EDGAR company tickers file has a malformed entry: {entry!r}"
@@ -279,12 +277,13 @@ def discover(
     client: EdgarClient,
     start: date,
     end: date,
-    index: str = "sp100",
     *,
     today: date | None = None,
     cache_dir: Path | None = None,
 ) -> DiscoverResult:
     """Record new filings of the companies covered during `start`..`end`.
+
+    Covered means a member of any index in `COVERED_INDEXES`.
 
     Every CIK range of each covered company is polled. A DEF 14A, DEFA14A, or
     8-K or 8-K/A listing item 5.07 is kept only if its filing date is inside the window
@@ -308,7 +307,6 @@ def discover(
         client: EDGAR client.
         start: First day of the window.
         end: Last day of the window.
-        index: Index whose members are covered.
         today: The day of the run, for gap detection; today when None.
         cache_dir: Root of the filing cache, where gap detection caches the
             documents it reads; none when None.
@@ -329,10 +327,10 @@ def discover(
     # Widened so every membership that could match a filing dated in the window
     # is listed, even one starting after `end` or ending before `start`.
     covered = covered_companies(
-        conn, index, start - MEMBERSHIP_LOOKBACK, end + MEMBERSHIP_LOOKAHEAD
+        conn, COVERED_INDEXES, start - MEMBERSHIP_LOOKBACK, end + MEMBERSHIP_LOOKAHEAD
     )
     for company in covered:
-        edgar_cik = edgar_ciks.get(_ticker_key(company.ticker))
+        edgar_cik = edgar_ciks.get(ticker_key(company.ticker))
         linked = {
             row[0]
             for row in conn.execute(
@@ -500,18 +498,24 @@ def _run(args: argparse.Namespace) -> int:
     elif since is None or until is None:
         args.parser.error("--since and --until are required (or --filing with --company)")
     settings = Settings.from_env()
+    started = time.monotonic()
     try:
         with EdgarClient(settings) as client, psycopg.connect(settings.database_url) as conn:
-            if filing is not None and company is not None:
-                added = add_filing(conn, client, filing, company)
-                print(
-                    f"discover: added {filing} for {company}"
-                    if added.status == "added"
-                    else f"discover: {filing} is already stored"
-                )
-                return 0
-            assert since is not None and until is not None  # checked above
-            result = discover(conn, client, since, until, cache_dir=settings.cache_dir)
+            try:
+                if filing is not None and company is not None:
+                    added = add_filing(conn, client, filing, company)
+                    print(
+                        f"discover: added {filing} for {company}"
+                        if added.status == "added"
+                        else f"discover: {filing} is already stored"
+                    )
+                    return 0
+                assert since is not None and until is not None  # checked above
+                result = discover(conn, client, since, until, cache_dir=settings.cache_dir)
+            finally:
+                # Reported on failure too: a run that stops early still used the budget.
+                elapsed = time.monotonic() - started
+                print(request_summary(client.requests_made, elapsed), file=sys.stderr)
     except EdgarError as exc:
         print(f"discover failed: {exc}", file=sys.stderr)
         return 1

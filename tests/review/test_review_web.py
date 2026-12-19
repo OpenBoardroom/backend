@@ -136,7 +136,8 @@ def test_item_page_shows_facts_texts_and_position(conn: psycopg.Connection) -> N
 
 def test_root_redirects_to_first_open_item(conn: psycopg.Connection) -> None:
     seeded = seed_filing(conn, ACC)
-    assert location(get(conn, "/")) == f"/filing/{ACC}/item/{seeded.item_ids[0]}"
+    # Shareholder items come first: item 2 is the shareholder proposal.
+    assert location(get(conn, "/")) == f"/filing/{ACC}/item/{seeded.item_ids[1]}"
 
 
 def test_root_empty_queue_says_so(conn: psycopg.Connection) -> None:
@@ -150,14 +151,15 @@ def test_root_empty_queue_says_so(conn: psycopg.Connection) -> None:
 
 def test_next_skips_to_the_following_position(conn: psycopg.Connection) -> None:
     seeded = seed_filing(conn, ACC)
-    first, second = seeded.item_ids
-    response = get(conn, f"/next?after=/filing/{ACC}/item/{first}")
-    assert location(response) == f"/filing/{ACC}/item/{second}"
+    election, proposal = seeded.item_ids
+    # The shareholder proposal comes first, then the election.
+    response = get(conn, f"/next?after=/filing/{ACC}/item/{proposal}")
+    assert location(response) == f"/filing/{ACC}/item/{election}"
 
 
 def test_filing_link_opens_its_first_position(conn: psycopg.Connection) -> None:
     seeded = seed_filing(conn, ACC)
-    assert location(get(conn, f"/filing/{ACC}")) == f"/filing/{ACC}/item/{seeded.item_ids[0]}"
+    assert location(get(conn, f"/filing/{ACC}")) == f"/filing/{ACC}/item/{seeded.item_ids[1]}"
 
 
 def test_changes_and_decide_pages_render(conn: psycopg.Connection) -> None:

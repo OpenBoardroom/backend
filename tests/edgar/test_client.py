@@ -230,6 +230,20 @@ def test_5xx_then_success_returns_body() -> None:
     assert [s for s in clock.sleeps if s >= 1] == [1, 2]
 
 
+def test_requests_made_counts_retries() -> None:
+    clock = FakeClock()
+    statuses = iter([503])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = next(statuses, 200)
+        return httpx.Response(status, json={"ok": True})
+
+    with make_client(handler, clock) as client:
+        assert client.requests_made == 0
+        client.submissions("0000320193")
+        assert client.requests_made == 2
+
+
 def test_transport_error_retries_then_raises() -> None:
     clock = FakeClock()
     calls: list[httpx.Request] = []

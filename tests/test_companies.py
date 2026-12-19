@@ -62,7 +62,7 @@ def test_unpadded_cik_is_stored_zero_padded(conn: psycopg.Connection, tmp_path: 
 def test_partial_membership_overlap(conn: psycopg.Connection) -> None:
     """Membership counts when it overlaps the window at all."""
     sync_companies(conn, FIXTURE)
-    full_year = covered_companies(conn, "sp100", date(2026, 1, 1), date(2026, 12, 31))
+    full_year = covered_companies(conn, ["sp100"], date(2026, 1, 1), date(2026, 12, 31))
     assert [c.ticker for c in full_year] == ["AAPL", "GOOGL", "MSFT"]
     googl = next(c for c in full_year if c.ticker == "GOOGL")
     assert googl == CoveredCompany(
@@ -74,7 +74,7 @@ def test_partial_membership_overlap(conn: psycopg.Connection) -> None:
         ciks=[CikRange(cik="0001652044", valid_from=date(1900, 1, 1), valid_to=None)],
         memberships=[MembershipRange(start=date(2026, 3, 1), end=date(2026, 6, 30))],
     )
-    second_half = covered_companies(conn, "sp100", date(2026, 7, 1), date(2026, 12, 31))
+    second_half = covered_companies(conn, ["sp100"], date(2026, 7, 1), date(2026, 12, 31))
     assert [c.ticker for c in second_half] == ["AAPL", "MSFT"]
 
 
@@ -102,19 +102,19 @@ def test_reader_skips_comments_and_rejects_bad_cik(tmp_path: Path) -> None:
         read_companies_csv(bad_header)
 
 
-def test_committed_list_is_well_formed(conn: psycopg.Connection) -> None:
-    """data/companies.csv parses, has one row per CIK, records its source, and loads."""
+def test_committed_list_is_well_formed() -> None:
+    """data/companies.csv parses, records its OEF source, and has one row per CIK per index."""
     path = DATA / "companies.csv"
     header = path.read_text().splitlines()[0]
     assert header.startswith("# source: iShares S&P 100 ETF (OEF) holdings, as of ")
     assert "https://www.ishares.com/" in header
     assert re.search(r"sha256 [0-9a-f]{64}", header)
     rows = read_companies_csv(path)
-    assert len(rows) == 100
-    assert len({r.cik for r in rows}) == len(rows)
-    assert all(r.index == "sp100" and r.start_date == date(2026, 1, 1) for r in rows)
+    sp100 = [r for r in rows if r.index == "sp100"]
+    assert len(sp100) == 100
+    assert all(r.start_date == date(2026, 1, 1) for r in sp100)
     assert all(r.dates_approximate for r in rows)
-    assert sync_companies(conn, path, DATA / "company_ciks.csv") == SyncResult(added=100, updated=0)
+    assert len({(r.index, r.cik) for r in rows}) == len(rows)
 
 
 def test_committed_cik_list_has_xom_succession() -> None:
@@ -163,8 +163,8 @@ def test_covered_companies_returns_overlapping_ranges(conn: psycopg.Connection) 
     old = CikRange(cik="0000034088", valid_from=date(1994, 3, 4), valid_to=date(2026, 6, 30))
     new = CikRange(cik="0002115436", valid_from=date(2026, 7, 1), valid_to=None)
 
-    season = covered_companies(conn, "sp100", date(2026, 1, 1), date(2026, 12, 31))
-    later = covered_companies(conn, "sp100", date(2027, 1, 1), date(2027, 12, 31))
+    season = covered_companies(conn, ["sp100"], date(2026, 1, 1), date(2026, 12, 31))
+    later = covered_companies(conn, ["sp100"], date(2027, 1, 1), date(2027, 12, 31))
 
     assert [(c.ticker, c.cik, c.ciks) for c in season] == [("XOM", "0002115436", [old, new])]
     assert [(c.ticker, c.ciks) for c in later] == [("XOM", [new])]
@@ -181,7 +181,7 @@ def test_covered_companies_one_entry_per_company(conn: psycopg.Connection, tmp_p
         ),
     )
 
-    covered = covered_companies(conn, "sp100", date(2026, 1, 1), date(2026, 12, 31))
+    covered = covered_companies(conn, ["sp100"], date(2026, 1, 1), date(2026, 12, 31))
 
     assert [(c.ticker, c.membership_start, c.membership_end) for c in covered] == [
         ("AAPL", date(2026, 1, 1), None)

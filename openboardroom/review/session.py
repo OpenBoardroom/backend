@@ -5,7 +5,7 @@ from typing import TextIO
 
 import psycopg
 
-from openboardroom.review import render, store
+from openboardroom.review import render, store, walk
 from openboardroom.review.store import ItemView, ReviewError
 
 ITEM_PROMPT = "[a]pprove item, approve [t]ext ID, [e]dit ID, [r]eject ID, [s]kip, [q]uit > "
@@ -167,9 +167,12 @@ def _decide_filing(
 
 
 def run(conn: psycopg.Connection, reviewer: str, ask: Callable[[str], str], out: TextIO) -> int:
-    """Walk the review queue, oldest filing first, until it ends or the reviewer quits.
+    """Walk the review queue in triage order, until it ends or the reviewer quits.
 
-    Each decision commits on its own, so quitting keeps every decision made.
+    The queue is read once, when the session starts, so each filing keeps the
+    tier it had then: a decision that moves a filing to a later tier (clearing
+    it, say) doesn't reorder the walk or skip the rest of that tier. Each
+    decision commits on its own, so quitting keeps every decision made.
 
     Args:
         conn: Database connection, in autocommit mode outside tests.
@@ -188,7 +191,7 @@ def run(conn: psycopg.Connection, reviewer: str, ask: Callable[[str], str], out:
             if view is None:
                 continue
             out.write(render.filing(view))
-            for item in view.items:
+            for item in walk.item_order(view):
                 _review_item(
                     conn, reviewer, ask, out, (view.accession, view.source_url), item, tally
                 )

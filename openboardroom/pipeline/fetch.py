@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,7 @@ import psycopg
 
 from openboardroom.companies import SubParsers
 from openboardroom.config import Settings
-from openboardroom.edgar import EdgarClient, EdgarError
+from openboardroom.edgar import EdgarClient, EdgarError, request_summary
 from openboardroom.text import to_text
 
 
@@ -231,18 +232,22 @@ def _run(args: argparse.Namespace) -> int:
         EdgarClient(settings) as client,
         psycopg.connect(settings.database_url, autocommit=True) as conn,
     ):
+        started = time.monotonic()
         result = fetch(
             conn,
             client,
             settings.cache_dir,
             on_error=lambda error: print(f"fetch failed: {error}", file=sys.stderr),
         )
+        elapsed = time.monotonic() - started
+        requests_made = client.requests_made
     if result.stopped is not None:
         print(
             f"fetch stopped early: EDGAR refused the request or couldn't be reached "
             f"({result.stopped}). Remaining filings stay discovered; run fetch again later.",
             file=sys.stderr,
         )
+    print(request_summary(requests_made, elapsed), file=sys.stderr)
     print(f"fetch: {result.fetched} fetched, {result.failed} failed")
     return 1 if result.failed or result.stopped is not None else 0
 

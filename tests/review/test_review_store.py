@@ -1,5 +1,7 @@
 """Tests for the review queue and the filing view, against real Postgres."""
 
+from datetime import date
+
 import psycopg
 import pytest
 from review_seed import PASSED, seed_filing
@@ -33,13 +35,16 @@ def test_queue_holds_in_review_and_pending_texts(conn: psycopg.Connection) -> No
     assert queued[0].ticker == "A"
 
 
-def test_queue_is_oldest_first(conn: psycopg.Connection) -> None:
+def test_queue_within_a_tier_is_oldest_first(conn: psycopg.Connection) -> None:
+    # Same tier and the same (held) meeting date: filed_at breaks the tie.
     seed_filing(conn, "0000000001-26-000001", filed_at="2026-03-01", cik="0000000001")
     seed_filing(conn, "0000000002-26-000001", filed_at="2026-01-01", cik="0000000002")
 
-    assert [q.accession for q in store.queue(conn)] == [
-        "0000000002-26-000001",
-        "0000000001-26-000001",
+    queued = store.queue(conn, date(2027, 1, 15))
+
+    assert [(q.accession, q.tier) for q in queued] == [
+        ("0000000002-26-000001", 4),
+        ("0000000001-26-000001", 4),
     ]
 
 

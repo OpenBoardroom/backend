@@ -7,6 +7,7 @@ synthetic, in the real shape of https://www.sec.gov/files/company_tickers.json.
 """
 
 import json
+import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -588,6 +589,22 @@ def test_cli_prints_counts_and_notices(cli_env: CliEnv, capsys: pytest.CaptureFi
         "add it to data/company_ciks.csv after checking the 8-K12B"
     ) in out
     assert "GONE" in out
+
+
+def test_discover_cli_reports_request_rate(
+    cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+
+    def fake(*_: object, **__: object) -> DiscoverResult:
+        return DiscoverResult(new=0, existing=0)
+
+    cli_env(fake)
+
+    code = main(["discover", "--since", "2026-01-01", "--until", "2026-12-31"])
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert re.search(r"^EDGAR: \d+ requests in \d+ s \([\d.]+ per second\)$", err, re.M)
 
 
 def test_cli_exits_nonzero_on_edgar_error(

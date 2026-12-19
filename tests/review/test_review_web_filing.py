@@ -75,7 +75,7 @@ def test_apply_and_reject_change_then_walk_moves_on(conn: psycopg.Connection) ->
     rejected = add_nominee_change(
         conn, seeded.filing_id, "0000320193-26-000102", ("Ann Lee", "Di Ng")
     )
-    later = seed_filing(conn, NEXT, filed_at="2026-01-11").item_ids[0]
+    later = seed_filing(conn, NEXT, filed_at="2026-01-11").item_ids[1]  # shareholder first
     at = f"/filing/{ACC}/changes"
 
     page = text(get(conn, at))
@@ -116,7 +116,7 @@ def test_clear_moves_filing_out_of_review_and_redirects_to_next_filing(
     seeded = seed_filing(conn, ACC, stage="in_review")
     for item_id in seeded.item_ids:
         approve_all(conn, item_id)
-    later = seed_filing(conn, NEXT, filed_at="2026-01-11").item_ids[0]
+    later = seed_filing(conn, NEXT, filed_at="2026-01-11").item_ids[1]  # shareholder first
 
     response = post(conn, f"/filing/{ACC}/clear", {"at": f"/filing/{ACC}/decide", "reason": "ok"})
 
