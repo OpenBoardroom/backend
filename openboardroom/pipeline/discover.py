@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -19,7 +20,7 @@ from openboardroom.companies import (
     ticker_key,
 )
 from openboardroom.config import Settings
-from openboardroom.edgar import EdgarClient, EdgarError
+from openboardroom.edgar import EdgarClient, EdgarError, request_summary
 from openboardroom.pipeline.edgar_rows import Row, fill_item_tags, insert_filing, is_results_form
 from openboardroom.pipeline.results_gaps import find_gaps, resolve_found
 from openboardroom.quality.notes import record_note
@@ -497,18 +498,24 @@ def _run(args: argparse.Namespace) -> int:
     elif since is None or until is None:
         args.parser.error("--since and --until are required (or --filing with --company)")
     settings = Settings.from_env()
+    started = time.monotonic()
     try:
         with EdgarClient(settings) as client, psycopg.connect(settings.database_url) as conn:
-            if filing is not None and company is not None:
-                added = add_filing(conn, client, filing, company)
-                print(
-                    f"discover: added {filing} for {company}"
-                    if added.status == "added"
-                    else f"discover: {filing} is already stored"
-                )
-                return 0
-            assert since is not None and until is not None  # checked above
-            result = discover(conn, client, since, until, cache_dir=settings.cache_dir)
+            try:
+                if filing is not None and company is not None:
+                    added = add_filing(conn, client, filing, company)
+                    print(
+                        f"discover: added {filing} for {company}"
+                        if added.status == "added"
+                        else f"discover: {filing} is already stored"
+                    )
+                    return 0
+                assert since is not None and until is not None  # checked above
+                result = discover(conn, client, since, until, cache_dir=settings.cache_dir)
+            finally:
+                # Reported on failure too: a run that stops early still used the budget.
+                elapsed = time.monotonic() - started
+                print(request_summary(client.requests_made, elapsed), file=sys.stderr)
     except EdgarError as exc:
         print(f"discover failed: {exc}", file=sys.stderr)
         return 1

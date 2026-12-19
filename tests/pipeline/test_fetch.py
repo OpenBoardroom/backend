@@ -1,6 +1,7 @@
 """Tests for the fetch stage (spec §6.2). HTTP is faked with httpx.MockTransport."""
 
 import hashlib
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -351,7 +352,9 @@ def test_cli_prints_counts(
     assert code == 0
     # Autocommit keeps each fetched filing even if a later one fails.
     assert calls == [(True, tmp_path)]
-    assert "fetch: 3 fetched, 0 failed" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "fetch: 3 fetched, 0 failed" in captured.out
+    assert re.search(r"^EDGAR: \d+ requests in \d+ s \([\d.]+ per second\)$", captured.err, re.M)
 
 
 def test_cli_exits_nonzero_when_a_filing_failed(
