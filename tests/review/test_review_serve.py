@@ -112,7 +112,8 @@ def test_shortcuts_js_is_served_and_pages_mark_targets(conn: psycopg.Connection)
     assert script.status == 200
     assert script.headers["Content-Type"].startswith("text/javascript")
 
-    page = text(get(conn, f"/filing/{ACC}/item/{seeded.item_ids[1]}"))
+    # The election (item 1) is shown second, after the shareholder proposal, so it has Previous.
+    page = text(get(conn, f"/filing/{ACC}/item/{seeded.item_ids[0]}"))
     assert '<script src="/shortcuts.js" defer></script>' in page
     for key in ("approve-item", "approve", "reject", "edit", "fix", "skip", "prev"):
         assert f"data-key={key}" in page or f'data-key="{key}"' in page

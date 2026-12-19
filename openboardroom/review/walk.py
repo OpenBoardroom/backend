@@ -183,8 +183,11 @@ def next_after(
 
 
 def previous_item(view: store.FilingView, at: Position) -> Position | None:
-    """The item before ``at`` in the filing, open or not; None at the first item."""
-    ids = [item.id for item in view.items]
+    """The item before ``at`` in the order the walk shows items, open or not.
+
+    Shareholder items come first, as in `positions`. None at the first item.
+    """
+    ids = [item.id for item in item_order(view)]
     if at.step != "item":
         return Position(view.accession, "item", ids[-1]) if ids else None
     index = ids.index(at.item_id) if at.item_id in ids else 0
