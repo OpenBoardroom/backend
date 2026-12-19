@@ -177,7 +177,8 @@ def _get(conn: psycopg.Connection, app: App, path: str, query: Mapping[str, list
         page = pages.result_page(title, _field(query, "summary"), query.get("failed", []), frame)
         return _respond(200, page)
     if path == "/next":
-        return _go(conn, app, walk.next_after(conn, walk.parse(_field(query, "after"))))
+        after, tier = walk.parse(_field(query, "after")), _tier(query)
+        return _go(conn, app, walk.next_after(conn, after, tier), after, tier)
     if path.startswith("/filing/") and path.count("/") == 2:
         accession = path.removeprefix("/filing/")
         if store.load(conn, accession) is None:
@@ -186,14 +187,38 @@ def _get(conn: psycopg.Connection, app: App, path: str, query: Mapping[str, list
     at = walk.parse(path)
     if at is None:
         raise _NotFound(f"No page at {path}.")
-    return _respond(200, _position_page(conn, app, at, _field(query, "error") or None))
+    page = _position_page(conn, app, at, _field(query, "error") or None, _tier(query))
+    return _respond(200, page)
 
 
-def _go(conn: psycopg.Connection, app: App, to: Position | None) -> Response:
+def _tier(values: Mapping[str, list[str]]) -> int | None:
+    """The arrival tier a link or form carried, or None for none or junk."""
+    raw = _field(values, "tier")
+    return int(raw) if raw in ("1", "2", "3", "4") else None
+
+
+def _href(to: Position, tier: int | None, **query: str) -> str:
+    """A position's path, with the arrival tier and any other query values."""
+    values = {**query, **({"tier": str(tier)} if tier is not None else {})}
+    return f"{to.path()}?{urlencode(values)}" if values else to.path()
+
+
+def _onward(to: Position, at: Position | None, tier: int | None) -> str:
+    """Where the walk goes next: the arrival tier stays with its filing only."""
+    return _href(to, tier if at is not None and to.accession == at.accession else None)
+
+
+def _go(
+    conn: psycopg.Connection,
+    app: App,
+    to: Position | None,
+    at: Position | None = None,
+    tier: int | None = None,
+) -> Response:
     if to is None:
         frame = Frame(store.queue(conn), app.token)
         return _respond(200, pages.message_page("Review", EMPTY, frame))
-    return _redirect(to.path())
+    return _redirect(_onward(to, at, tier))
 
 
 def _load(conn: psycopg.Connection, accession: str) -> store.FilingView:
@@ -203,20 +228,31 @@ def _load(conn: psycopg.Connection, accession: str) -> store.FilingView:
     return view
 
 
-def _nav(view: store.FilingView, at: Position) -> str:
+def _next_href(at: Position, tier: int | None) -> str:
+    """The Skip (or Keep) link: the walk after ``at``, in its arrival tier."""
+    values = {"after": at.path(), **({"tier": str(tier)} if tier is not None else {})}
+    return f"/next?{urlencode(values)}"
+
+
+def _nav(view: store.FilingView, at: Position, tier: int | None) -> str:
     links: list[str] = []
     previous = walk.previous_item(view, at)
     if previous is not None:
-        links.append(f'<a rel=prev data-key=prev href="{esc(previous.path())}">← Previous</a>')
-    links.append(
-        f'<a rel=next data-key=skip href="/next?{esc(urlencode({"after": at.path()}))}">Skip →</a>'
-    )
+        href = esc(_href(previous, tier))
+        links.append(f'<a rel=prev data-key=prev href="{href}">← Previous</a>')
+    links.append(f'<a rel=next data-key=skip href="{esc(_next_href(at, tier))}">Skip →</a>')
     return f'<p class="nav">{" · ".join(links)}</p>'
 
 
-def _position_page(conn: psycopg.Connection, app: App, at: Position, error: str | None) -> str:
+def _position_page(
+    conn: psycopg.Connection, app: App, at: Position, error: str | None, tier: int | None
+) -> str:
     view = _load(conn, at.accession)
-    frame = Frame(store.queue(conn), app.token, at, error)
+    queued = store.queue(conn)
+    if tier is None:
+        # Arriving now: the filing's current tier becomes its arrival tier.
+        tier = next((q.tier for q in queued if q.accession == at.accession), None)
+    frame = Frame(queued, app.token, at, error, tier)
     if at.step == "item":
         item = next((i for i in view.items if i.id == at.item_id), None)
         if item is None:
@@ -228,13 +264,14 @@ def _position_page(conn: psycopg.Connection, app: App, at: Position, error: str 
         actions = pages.approve_item_form(item, frame) + pages.fix_form(
             f"/item/{item.id}/fix", store.FIXABLE_ITEM_FIELDS, frame, key="fix"
         )
-        return pages.item_page(view, item, frame, texts=texts, actions=actions, nav=_nav(view, at))
+        nav = _nav(view, at, tier)
+        return pages.item_page(view, item, frame, texts=texts, actions=actions, nav=nav)
     if at.step == "changes":
         blocks = [pages.change_block(c, pages.change_actions(c, frame)) for c in view.changes]
-        return pages.changes_page(view, frame, blocks, _nav(view, at))
-    keep = f"/next?{urlencode({'after': at.path()})}"
+        return pages.changes_page(view, frame, blocks, _nav(view, at, tier))
+    keep = _next_href(at, tier)
     actions = pages.filing_actions(view, frame, keep) if view.stage == "in_review" else ""
-    return pages.decide_page(view, frame, "", actions + _nav(view, at))
+    return pages.decide_page(view, frame, "", actions + _nav(view, at, tier))
 
 
 Form = Mapping[str, list[str]]
@@ -387,21 +424,26 @@ def _post(conn: psycopg.Connection, app: App, path: str, form: Form) -> Response
     if found is None:
         raise _NotFound(f"No action at {path}.")
     match, action = found
-    at = walk.parse(_field(form, "at"))
+    at, tier = walk.parse(_field(form, "at")), _tier(form)
     try:
         action(conn, app, match, form)
     except store.ReviewError as error:
-        back = at.path() if at else "/"
-        return _redirect(f"{back}?{urlencode({'error': str(error)})}")
-    return _redirect(_after(conn, at))
+        if at is None:
+            return _redirect(f"/?{urlencode({'error': str(error)})}")
+        return _redirect(_href(at, tier, error=str(error)))
+    return _redirect(_after(conn, at, tier))
 
 
-def _after(conn: psycopg.Connection, at: Position | None) -> str:
-    """Where a decision leads: the same position while it is open, else the next one."""
+def _after(conn: psycopg.Connection, at: Position | None, tier: int | None) -> str:
+    """Where a decision leads: the same position while it is open, else the next one.
+
+    The decision may have moved the filing to another tier; ``tier``, the one it
+    had on arrival, keeps the walk going through the rest of that tier.
+    """
     if at is None:
         return "/"
     view = store.load(conn, at.accession)
     if view is not None and at in walk.positions(view):
-        return at.path()
-    following = walk.next_after(conn, at)
-    return following.path() if following is not None else "/"
+        return _href(at, tier)
+    following = walk.next_after(conn, at, tier)
+    return _onward(following, at, tier) if following is not None else "/"

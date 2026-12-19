@@ -54,7 +54,8 @@ def test_serve_round_trip_over_socket(conn: psycopg.Connection, running: serve.S
     with pytest.raises(urllib.error.HTTPError) as redirect:
         opener.open(request)
     assert redirect.value.code == 303
-    assert redirect.value.headers["Location"] == f"/filing/{ACC}/item/{seeded.item_ids[0]}"
+    # The shareholder proposal (item 2) comes before the election (BR-76).
+    assert redirect.value.headers["Location"] == f"/filing/{ACC}/item/{seeded.item_ids[1]}"
 
     page = opener.open(f"http://127.0.0.1:{port}/filing/{ACC}/item/{seeded.item_ids[0]}")
     assert page.status == 200

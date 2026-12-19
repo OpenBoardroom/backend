@@ -79,7 +79,7 @@ def test_resolve_report_route(conn: psycopg.Connection) -> None:
     approve_all(conn, first)
     approve_all(conn, second)
     report = _report(conn, second)
-    later = seed_filing(conn, OTHER, filed_at="2026-01-11", cik="0000000002").item_ids[0]
+    later = seed_filing(conn, OTHER, filed_at="2026-01-11", cik="0000000002").item_ids[1]
 
     response = post(
         conn, f"/report/{report}/resolve", {"at": _at(second), "status": "fixed", "note": " ok "}

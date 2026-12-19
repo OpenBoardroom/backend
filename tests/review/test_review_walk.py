@@ -33,9 +33,10 @@ def test_next_after_moves_to_next_filing_in_queue_order(conn: psycopg.Connection
     old = seed_filing(conn, OLD, filed_at="2026-01-10")
     new = seed_filing(conn, NEW, filed_at="2026-01-11")
 
-    assert walk.next_after(conn, None) == Position(OLD, "item", old.item_ids[0])
-    assert walk.next_after(conn, Position(OLD, "item", old.item_ids[1])) == Position(
-        NEW, "item", new.item_ids[0]
+    # Within a filing the shareholder proposal (item 2) comes before the election.
+    assert walk.next_after(conn, None) == Position(OLD, "item", old.item_ids[1])
+    assert walk.next_after(conn, Position(OLD, "item", old.item_ids[0])) == Position(
+        NEW, "item", new.item_ids[1]
     )
 
 
@@ -94,7 +95,7 @@ def test_parse_round_trips_and_rejects_junk() -> None:
 def test_next_after_an_unknown_filing_starts_at_the_queue(conn: psycopg.Connection) -> None:
     seeded = seed_filing(conn, OLD)
     unknown = Position("0000000000-00-000000", "decide")
-    assert walk.next_after(conn, unknown) == Position(OLD, "item", seeded.item_ids[0])
+    assert walk.next_after(conn, unknown) == Position(OLD, "item", seeded.item_ids[1])
 
 
 def test_walk_visits_reported_item_of_reviewed_filing(admin_conn: psycopg.Connection) -> None:

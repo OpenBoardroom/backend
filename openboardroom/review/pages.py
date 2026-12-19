@@ -51,12 +51,15 @@ class Frame:
         token: The form token for this server.
         at: The position on screen, or None off the walk.
         error: A message from the last action, shown above the content.
+        tier: The tier ``at``'s filing had when the reviewer arrived, sent with
+            every form so the walk goes on in that tier; None when not queued.
     """
 
     queue: list[store.QueuedFiling]
     token: str
     at: Position | None = None
     error: str | None = None
+    tier: int | None = None
 
 
 def shell(title: str, main: str, frame: Frame) -> str:
@@ -96,8 +99,10 @@ def _sidebar(frame: Frame) -> str:
 
 
 def form(action: str, frame: Frame, fields: str, button: str, *, key: str | None = None) -> str:
-    """A POST form carrying the token and the current position."""
+    """A POST form carrying the token, the current position, and the arrival tier."""
     at = f'<input type=hidden name=at value="{esc(frame.at.path())}">' if frame.at else ""
+    if frame.at and frame.tier is not None:
+        at += f'<input type=hidden name=tier value="{frame.tier}">'
     data = f' data-key="{esc(key)}"' if key else ""
     return (
         f'<form method=post action="{esc(action)}"{data}>'

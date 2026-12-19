@@ -6,9 +6,10 @@ keeps what they decided.
 
 import copy
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg import sql
@@ -78,6 +79,9 @@ class QueuedFiling:
         needs_manual: Latest-version texts rejected twice, waiting to be written by hand.
         pending_changes: Changes from supplements waiting for a decision.
         open_reports: Reader reports on the filing's items, not yet resolved.
+        tier: Its triage tier, 1 to 4 (see ``queue``).
+        meeting_date: Its meeting's date, or None.
+        key: Its ``order_key`` in its tier; the queue is sorted by it.
     """
 
     filing_id: int
@@ -88,6 +92,9 @@ class QueuedFiling:
     needs_manual: int
     pending_changes: int = 0
     open_reports: int = 0
+    tier: int = 4
+    meeting_date: date | None = None
+    key: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -203,42 +210,154 @@ class FilingView:
     results: dict[str, Any] | None = None
 
 
-def queue(conn: psycopg.Connection) -> list[QueuedFiling]:
-    """List filings waiting for review, oldest filing first.
+# Per filing: what each tier test needs, and the fields ``order_key`` sorts on.
+_TIER_FIELDS = f"""
+    select f.id, f.accession, c.ticker, f.stage,
+           count(t.id) filter (where t.review_status = 'pending') as pending,
+           count(t.id) filter (where t.review_status = 'needs_manual') as manual,
+           ({_PENDING_CHANGES}) as changes,
+           (select count(*) {_OPEN_REPORTS}) as reports,
+           count(t.id) filter (where t.review_status in ('pending', 'needs_manual')
+                               and bi.type = 'shareholder') as shareholder_open,
+           (select min(rr.received_at) {_OPEN_REPORTS}) as oldest_report,
+           m.meeting_date, f.filed_at
+    from filings f
+    join companies c on c.id = f.company_id
+    left join meetings m on m.proxy_filing_id = f.id
+    left join ballot_items bi on bi.meeting_id = m.id
+    left join ({_LATEST_TEXTS}) t on t.ballot_item_id = bi.id
+"""
+# The earliest time, so a tier-1 filing with no open report left sorts first.
+_EARLIEST = datetime.min.replace(tzinfo=UTC)
+
+
+def new_york_today() -> date:
+    """Today's date in New York, where the meetings' dates are stated."""
+    return datetime.now(ZoneInfo("America/New_York")).date()
+
+
+def _tier(row: dict[str, Any], today: date) -> int:
+    if row["reports"]:
+        return 1
+    if row["stage"] == "in_review" or row["changes"]:
+        return 2
+    held = row["meeting_date"] is None or row["meeting_date"] < today
+    return 3 if row["shareholder_open"] and not held else 4
+
+
+def order_key(
+    tier: int,
+    oldest_report: datetime | None,
+    meeting_date: date | None,
+    filed_at: datetime,
+    filing_id: int,
+    today: date,
+) -> tuple[Any, ...]:
+    """The queue's sort key for a filing in ``tier`` (spec goal 4).
+
+    Tier 1 sorts by oldest open report, tier 2 by filing, and tier 3 by soonest
+    meeting. Tier 4 puts upcoming meetings soonest first, then held meetings
+    most recent first, then filings with no meeting. Ties break on
+    ``filed_at``, then id. Keys of different tiers differ in their first
+    element, so their other elements are never compared.
+
+    Args:
+        tier: The tier to sort the filing in.
+        oldest_report: Its oldest open report's arrival; None for none.
+        meeting_date: Its meeting's date, or None.
+        filed_at: When it was filed.
+        filing_id: The filing.
+        today: Today, for which meetings are held.
+
+    Returns:
+        A tuple; a smaller tuple comes first.
+    """
+    tail = (filed_at, filing_id)
+    if tier == 1:
+        return (1, oldest_report or _EARLIEST, *tail)
+    if tier == 2:
+        return (2, *tail)
+    if tier == 3:
+        return (3, meeting_date or date.max, *tail)
+    if meeting_date is None:
+        return (4, 2, 0, *tail)
+    if meeting_date >= today:
+        return (4, 0, meeting_date.toordinal(), *tail)
+    return (4, 1, -meeting_date.toordinal(), *tail)
+
+
+def _row_key(row: dict[str, Any], tier: int, today: date) -> tuple[Any, ...]:
+    return order_key(tier, row["oldest_report"], row["meeting_date"], row["filed_at"], row["id"],
+                     today)  # fmt: skip
+
+
+def queue(conn: psycopg.Connection, today: date | None = None) -> list[QueuedFiling]:
+    """List filings waiting for review, in triage order.
 
     A filing waits when it is ``in_review``, when it is ``checked`` or
     ``published`` and a latest-version text is pending or needs manual writing,
-    or when one of its items has an open reader report.
+    or when one of its items has an open reader report. It takes the first tier
+    it matches:
+
+    1. an open reader report;
+    2. ``in_review``, or pending supplement changes;
+    3. a pending or needs-manual text on a shareholder item, meeting not yet held;
+    4. the rest.
 
     Args:
         conn: Database connection.
+        today: Today, for which meetings are held; defaults to New York's date.
 
     Returns:
-        The queue: filings with an open report first, by their oldest open
-        report; then the rest by ``filed_at`` and then id.
+        The queue, by tier and then ``order_key``.
     """
-    rows = conn.execute(
-        f"""
-        select f.id, f.accession, c.ticker, f.stage,
-               count(t.id) filter (where t.review_status = 'pending') as pending,
-               count(t.id) filter (where t.review_status = 'needs_manual') as manual,
-               ({_PENDING_CHANGES}) as changes,
-               (select count(*) {_OPEN_REPORTS}) as reports
-        from filings f
-        join companies c on c.id = f.company_id
-        left join meetings m on m.proxy_filing_id = f.id
-        left join ballot_items bi on bi.meeting_id = m.id
-        left join ({_LATEST_TEXTS}) t on t.ballot_item_id = bi.id
-        where f.stage in ('in_review', 'checked', 'published')
-        group by f.id, c.ticker
-        having f.stage = 'in_review'
-            or count(t.id) filter (where t.review_status in ('pending', 'needs_manual')) > 0
-            or ({_PENDING_CHANGES}) > 0
-            or (select count(*) {_OPEN_REPORTS}) > 0
-        order by (select min(rr.received_at) {_OPEN_REPORTS}) nulls last, f.filed_at, f.id
-        """
-    ).fetchall()
-    return [QueuedFiling(*row) for row in rows]
+    today = today or new_york_today()
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            f"""
+            {_TIER_FIELDS}
+            where f.stage in ('in_review', 'checked', 'published')
+            group by f.id, c.ticker, m.meeting_date
+            having f.stage = 'in_review'
+                or count(t.id) filter (where t.review_status in ('pending', 'needs_manual')) > 0
+                or ({_PENDING_CHANGES}) > 0
+                or (select count(*) {_OPEN_REPORTS}) > 0
+            """
+        ).fetchall()
+    queued: list[QueuedFiling] = []
+    for row in rows:
+        tier = _tier(row, today)
+        queued.append(QueuedFiling(
+            row["id"], row["accession"], row["ticker"], row["stage"], row["pending"],
+            row["manual"], row["changes"], row["reports"], tier, row["meeting_date"],
+            _row_key(row, tier, today),
+        ))  # fmt: skip
+    return sorted(queued, key=lambda q: q.key)
+
+
+def arrival_key(
+    conn: psycopg.Connection, accession: str, tier: int, today: date
+) -> tuple[Any, ...] | None:
+    """``order_key`` for a filing's stored fields under ``tier``, queued or not.
+
+    The walk uses it to keep the place a filing had when the reviewer arrived,
+    after a decision moved it to another tier or out of the queue.
+
+    Args:
+        conn: Database connection.
+        accession: The filing.
+        tier: The tier it had on arrival.
+        today: Today, for which meetings are held.
+
+    Returns:
+        The key, or None when no filing has that accession.
+    """
+    with conn.cursor(row_factory=dict_row) as cursor:
+        row = cursor.execute(
+            f"{_TIER_FIELDS} where f.accession = %s group by f.id, c.ticker, m.meeting_date",
+            (accession,),
+        ).fetchone()
+    return _row_key(row, tier, today) if row is not None else None
 
 
 def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
