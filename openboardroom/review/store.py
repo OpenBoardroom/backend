@@ -342,7 +342,7 @@ class QueueCounts:
     Attributes:
         in_review: Filings of any form at ``in_review``.
         shareholder_soon: Unchecked texts on shareholder items whose meeting is
-            today or within the next 30 days.
+            today or within the next 29 days (day 30 excluded).
         unchecked: All unchecked texts (``pending`` or ``needs_manual``, latest
             version) on ``checked`` and ``published`` filings.
     """
@@ -366,7 +366,8 @@ def queue_counts(conn: psycopg.Connection, today: date) -> QueueCounts:
         f"""
         select (select count(*) from filings where stage = 'in_review'),
                count(*) filter (where bi.type = 'shareholder'
-                                and m.meeting_date between %(today)s and %(today)s + 30),
+                                and m.meeting_date >= %(today)s
+                                and m.meeting_date < %(today)s + 30),
                count(*)
         from filings f
         join meetings m on m.proxy_filing_id = f.id

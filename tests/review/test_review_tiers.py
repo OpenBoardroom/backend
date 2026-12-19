@@ -2,7 +2,7 @@
 
 import argparse
 import io
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -298,3 +298,14 @@ def test_queue_cli_prints_progress_line(
         "4 filings in the queue: 1 in review, 2 unchecked shareholder-proposal texts with a "
         "meeting in the next 30 days, 6 unchecked texts in all"
     )
+
+
+def test_queue_counts_shareholder_window_excludes_day_30(conn: psycopg.Connection) -> None:
+    for n, day in ((1, TODAY), (2, TODAY + timedelta(days=29)), (3, TODAY + timedelta(days=30))):
+        seed_filing(
+            conn, _acc(n), cik=f"00000000{n:02d}", ticker=f"T{n}", meeting_date=day,
+            item_list=_summary_only("shareholder", 1),
+        )  # fmt: skip
+    conn.execute("delete from item_texts where kind <> 'summary'")
+
+    assert store.queue_counts(conn, TODAY).shareholder_soon == 2
