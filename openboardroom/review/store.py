@@ -59,6 +59,18 @@ _OPEN_REPORTS = """
     join meetings rm on rm.id = rb.meeting_id
     where rm.proxy_filing_id = f.id and rr.status = 'open'
 """
+# The oldest report on filing %s that was open when its newest report came in.
+_ARRIVAL_REPORT = """
+    with r as (
+        select rr.received_at, rr.status, rr.resolved_at
+        from reader_reports rr
+        join ballot_items rb on rb.id = rr.ballot_item_id
+        join meetings rm on rm.id = rb.meeting_id
+        where rm.proxy_filing_id = %s
+    )
+    select min(received_at) as at from r
+    where status = 'open' or resolved_at >= (select max(received_at) from r)
+"""
 RESOLVE_STATUSES = ("fixed", "no_change", "spam")
 
 
@@ -390,6 +402,17 @@ def arrival_key(
     The walk uses it to keep the place a filing had when the reviewer arrived,
     after a decision moved it to another tier or out of the queue.
 
+    Tier 1 sorts on the oldest open report, which resolving a report changes,
+    so for tier 1 the key is rebuilt from the database rather than carried in
+    the dashboard's URLs (which carry only ``tier``): it takes the oldest of the
+    reports that were open when the filing's newest report came in. Those are
+    the open reports plus any resolved since, so a report resolved during the
+    visit keeps its place, and one dealt with before the newest arrived
+    doesn't count. One case still differs from the queue's key: a report
+    resolved on an earlier visit, after a later report arrived that is still
+    open. Its filing then sorts a little early, and the walk may revisit the
+    tier-1 filings in between.
+
     Args:
         conn: Database connection.
         accession: The filing.
@@ -404,7 +427,13 @@ def arrival_key(
             f"{_TIER_FIELDS} where f.accession = %s group by f.id, c.ticker, m.meeting_date",
             (accession,),
         ).fetchone()
-    return _row_key(row, tier, today) if row is not None else None
+        if row is None:
+            return None
+        if tier == 1:
+            report = cursor.execute(_ARRIVAL_REPORT, (row["id"],)).fetchone()
+            assert report is not None  # an aggregate always returns a row
+            row["oldest_report"] = report["at"]
+    return _row_key(row, tier, today)
 
 
 def load(conn: psycopg.Connection, accession: str) -> FilingView | None:

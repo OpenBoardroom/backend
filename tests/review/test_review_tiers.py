@@ -176,6 +176,55 @@ def test_next_after_resolved_report_goes_to_next_tier1_then_tier2(
     assert walk.next_after(conn, at, tier=1, today=TODAY) == walk.positions(x)[0]
 
 
+def test_resolving_after_a_skip_goes_on_past_the_skipped_filing(
+    admin_conn: psycopg.Connection,
+) -> None:
+    # The reviewer skips R1, resolves R2 and then R3: the walk goes on in key order and
+    # comes back to R1 only on the wrap, after the rest of the queue.
+    # Reports are dated before now(), which stamps resolved_at.
+    conn = admin_conn
+    r1, _ = _reported(conn, 1, "2026-01-10", "2026-11-01")
+    r2, report2 = _reported(conn, 2, "2026-01-10", "2026-11-02")
+    r3, report3 = _reported(conn, 3, "2026-01-10", "2026-11-03")
+    x = _proxy(conn, 4, stage="in_review", filed_at="2026-01-01")
+    assert [q.accession for q in store.queue(conn, TODAY)] == [_acc(1), _acc(2), _acc(3), _acc(4)]
+    at_r1 = Position(r1.accession, "item", r1.items[0].id)
+    at_r2 = Position(r2.accession, "item", r2.items[0].id)
+    at_r3 = Position(r3.accession, "item", r3.items[0].id)
+
+    assert walk.next_after(conn, at_r1, tier=1, today=TODAY) == at_r2
+    store.resolve_report(conn, report2, "fixed", "quinn", None)
+    assert walk.next_after(conn, at_r2, tier=1, today=TODAY) == at_r3
+    store.resolve_report(conn, report3, "fixed", "quinn", None)
+    assert walk.next_after(conn, at_r3, tier=1, today=TODAY) == walk.positions(x)[0]
+    assert walk.next_after(conn, walk.positions(x)[-1], tier=2, today=TODAY) == at_r1
+
+
+def test_arrival_key_keeps_oldest_report_once_resolved(admin_conn: psycopg.Connection) -> None:
+    # Resolving the older of two reports must not move the filing later in tier 1.
+    conn = admin_conn
+    view, older = _reported(conn, 1, "2026-01-10", "2026-11-01")
+    _report(conn, view.items[1].id, "2026-11-05")
+    before = store.arrival_key(conn, view.accession, 1, TODAY)
+
+    store.resolve_report(conn, older, "fixed", "quinn", None)
+
+    assert store.arrival_key(conn, view.accession, 1, TODAY) == before
+
+
+def test_arrival_key_ignores_reports_resolved_before_the_newest_came_in(
+    admin_conn: psycopg.Connection,
+) -> None:
+    # A report dealt with earlier in the season doesn't drag the filing's place back.
+    conn = admin_conn
+    view, old = _reported(conn, 1, "2026-01-10", "2026-10-01")
+    store.resolve_report(conn, old, "fixed", "quinn", None)
+    conn.execute("update reader_reports set resolved_at = '2026-10-02' where id = %s", (old,))
+    _report(conn, view.items[1].id, "2026-11-05")
+
+    assert store.arrival_key(conn, view.accession, 1, TODAY) == store.queue(conn, TODAY)[0].key
+
+
 def test_skipping_reported_filings_does_not_loop(admin_conn: psycopg.Connection) -> None:
     # Skipping (deciding nothing) must reach every open filing, not bounce between reports.
     conn = admin_conn
