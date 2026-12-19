@@ -128,7 +128,7 @@ Production Postgres 17 runs on a managed host chosen to be replaceable (ADR-0005
 Run them in order:
 
 1. `uv run obr companies sync` loads `data/companies.csv` (companies and index memberships) and `data/company_ciks.csv` (the EDGAR filer CIKs each company has used).
-2. `uv run obr discover --since YYYY-MM-DD --until YYYY-MM-DD` finds new proxy statements (DEF 14A), proxy supplements (DEFA14A), and vote-result 8-Ks and 8-K/As (item 5.07) filed in that window, and records them at stage `discovered`. It also finds results EDGAR's item tag leaves out (see [Data-quality notes](#data-quality-notes)). For a stored meeting with a say-on-pay frequency vote, it also collects the company's 10-Qs and 10-Ks filed within 150 days after the meeting, for `frequency_decision_disclosed`; no other stage reads them. These are collected whatever the window, reading back to the meeting if needed, so a meeting stored after its season was discovered gets them on the next run. Each such meeting records how far that search has reached (`meetings.frequency_searched_through`). It records in `discovery_coverage` the span of dates it has searched for each company (never past today). Overlapping runs join, and a run after a gap starts the span again. A proxy is filed up to about six months before its meeting, so to cover a season, start the window about six months before the season's first meeting.
+2. `uv run obr discover --since YYYY-MM-DD --until YYYY-MM-DD` finds new proxy statements (DEF 14A), proxy supplements (DEFA14A), and vote-result 8-Ks and 8-K/As (item 5.07) filed in that window, and records them at stage `discovered`. Coverage is any index in `COVERED_INDEXES` (`sp100` and `sp500`, in `openboardroom/companies.py`) on the meeting date. It also finds results EDGAR's item tag leaves out (see [Data-quality notes](#data-quality-notes)). For a stored meeting with a say-on-pay frequency vote, it also collects the company's 10-Qs and 10-Ks filed within 150 days after the meeting, for `frequency_decision_disclosed`; no other stage reads them. These are collected whatever the window, reading back to the meeting if needed, so a meeting stored after its season was discovered gets them on the next run. Each such meeting records how far that search has reached (`meetings.frequency_searched_through`). It records in `discovery_coverage` the span of dates it has searched for each company (never past today). Overlapping runs join, and a run after a gap starts the span again. A proxy is filed up to about six months before its meeting, so to cover a season, start the window about six months before the season's first meeting. Discover and fetch end by printing the EDGAR requests they sent, retries included, and the rate, on stderr (`EDGAR: 120 requests in 15 s (8.0 per second)`); the rate stays at or under `OBR_EDGAR_MAX_RPS`.
 3. `uv run obr fetch` downloads each discovered filing's primary document into the cache, converts it to plain text, and advances it to `fetched`. It prints each failed filing as it goes and exits non-zero if any failed. If EDGAR refuses requests (HTTP 403 or 429) or can't be reached, it stops the whole run early and says why; the remaining filings stay `discovered`, so run it again later.
 
 4. `uv run obr extract` reads each fetched proxy statement with Claude, checks the result, and advances the filing to `checked`, `in_review`, or `out_of_scope` (see [Extract](#extract)).
@@ -140,6 +140,42 @@ Run them in order:
 All stages are safe to rerun: discovery skips filings it already has, fetch reuses cached documents, extract, supplements, and reconcile only take filings still at `fetched`, publish only takes filings at `checked` (and results of `reconciled` 8-Ks not yet public), procedures only takes published proxies with no read at the current prompt version, and a change a supplement already recorded is never recorded twice.
 
 After a change to text conversion, run `uv run obr fetch --reconvert` to rebuild every cached text from its raw document (no downloads). Stages don't change; a filing whose cached document is missing or doesn't match its recorded hash is reported and left as it was.
+
+### Running a season
+
+The 2027 season covers the S&P 500 (spec `2026-12-18-sp500-2027-season-design.md` in `OpenBoardroom/architecture`). Run these from `backend/` as `uv run --env-file .env obr …`. **That `.env` points at the hosted production database, so `companies sync`, `discover`, `fetch` and the rest write there.** Pass `ANTHROPIC_API_KEY` per command, as in [Extract](#extract).
+
+**Each week, in this order:**
+
+1. `obr companies sync`, only if `data/companies.csv` or `data/company_ciks.csv` changed.
+2. `obr discover --since <last run's --until> --until <today>`.
+3. `obr fetch`.
+4. `obr extract --submit`, `obr supplements --submit`, `obr reconcile --submit` and `obr procedures --submit`. Batches finish within 24 hours; later, run each with `--collect`.
+5. `obr publish` after the extraction collect.
+6. Review (see the plan below).
+
+**First run (January 2027):** sync, then `obr discover --since 2026-10-01 --until <run day>`, then `obr fetch`. Proxies for January and February 2027 meetings are filed from about November, so October 1 reaches them. An earlier start would also keep fall-2026 proxies of S&P 500-only companies: extraction pays for each (about $0.32) before setting it `out_of_scope`. A few may still arrive.
+
+**Refreshing the list.** `data/companies.csv` holds the S&P 500 as a snapshot dated 2027-01-01 (`dates_approximate`; the current list is IVV holdings as of 2026-12-17). Refresh it in January and again before March:
+
+```sh
+uv run obr companies holdings PATH --index sp500 --start 2027-01-01 [--alias "BRK B=BRK-B" --alias "BF B=BF-B"] [--csv data/companies.csv]
+```
+
+It prints rows to stdout. Update `data/companies.csv` and its header by hand, then sync. Index changes during 2027 are recorded by hand too: an `end_date` for a company that leaves, a new row for one that joins.
+
+**Measured run (January 2027):** discover — TBD; fetch — TBD.
+
+**Disk.** The cache needs about 2 GB for the S&P 500, at about 0.4 GB per 100-company season **(estimate)**.
+
+**Review plan** (spec §4; about 500 proxies and 2,800 items, about 950 of them shareholder proposals, **estimate from 2026**):
+
+- Publish weekly, after each extraction collect.
+- Clear `in_review` filings within the week.
+- Check shareholder proposals before their meetings.
+- Leave routine management texts for when time allows. They stay labelled "not yet checked".
+
+`obr review queue` ends with a count line to show whether the plan is keeping up: `{n} filings in the queue: {in_review} in review, {shareholder_soon} unchecked shareholder-proposal texts with a meeting in the next 30 days, {unchecked} unchecked texts in all`.
 
 ### Extract
 
@@ -227,15 +263,15 @@ A typical pass:
 5. `uv run obr publish` again for filings you cleared, so their facts go public.
 
 To do the same pass in a browser, run `uv run obr review serve` (optional `--port`, default 8790) and open the address it prints. [Running the review dashboard](#running-the-review-dashboard) covers setup, starting and stopping it.
-- **What it shows:** one item at a time, with its facts and source quotes next to its texts. After each decision the next item opens. Its sidebar lists the queue, and links to regenerate and publish, each behind a confirmation page.
+- **What it shows:** one item at a time, with its facts and source quotes next to its texts. After each decision the next item opens, in the same order as `obr review next` (it keeps the tier a filing had when you arrived). Its sidebar lists the queue, and links to regenerate and publish, each behind a confirmation page.
 - **What you can do there:** everything `obr review next` does, plus resolving reader reports. It edits texts that are still open. On an approved text, its Correct button appears only on an item with open reports; it does what `obr review edit` does and writes a correction.
 - **Shortcuts:** press `?` for the list.
 - **Access:** it listens on `127.0.0.1` only, and refuses requests from other host names or other sites. Regenerate is available only when `ANTHROPIC_API_KEY` is set.
 
 | Command | What it does |
 |---|---|
-| `uv run obr review queue` | List filings waiting for review: first those with an open reader report (oldest report first), then the rest, oldest filing first. These are `in_review` filings, and filings with pending texts, texts to write by hand, or pending changes from supplements. A filing with an open report is listed even if nothing else waits; its line ends with the report count |
-| `uv run obr review next` | Walk the queue. Each item is shown before its prompt. Per item: approve all its texts, approve, edit, or reject one, skip, or quit. An edit reads lines until one holding only `.`, then a reason, then asks before saving; a text can't be edited to empty, so approve a text that should stay empty. Per `in_review` filing: clear, requeue, or keep. It lists an item's open reports but doesn't prompt to resolve them. Every decision is saved as you make it |
+| `uv run obr review queue` | List filings waiting for review, in four tiers: (1) an open reader report, oldest report first; (2) `in_review` filings of any form, or pending supplement changes, oldest filing first; (3) unchecked (pending or needs-manual) shareholder-proposal texts for meetings not yet held, soonest meeting first; (4) the rest, upcoming meetings soonest first, then held ones most recent first. A filing with an open report is listed even if nothing else waits; its line ends with the report count. The list ends with a count line (see [Running a season](#running-a-season)) |
+| `uv run obr review next` | Walk the queue in that order, keeping the tier a filing had when you arrived: it goes in key order from there and wraps round, so a filing that gets a report mid-session doesn't jump ahead. Shareholder items come first within a filing. Each item is shown before its prompt. Per item: approve all its texts, approve, edit, or reject one, skip, or quit. An edit reads lines until one holding only `.`, then a reason, then asks before saving; a text can't be edited to empty, so approve a text that should stay empty. Per `in_review` filing: clear, requeue, or keep. It lists an item's open reports but doesn't prompt to resolve them. Every decision is saved as you make it |
 | `uv run obr review show ACCESSION` | Print one filing: facts, failed checks, quotes with links that jump to them in the EDGAR document, texts with their ids, and each side's argument length (flagged `UNEVEN` when they differ by more than a quarter, `ONE-SIDED` when one is missing), and the item's open reader reports |
 | `uv run obr review approve TEXT_ID` / `approve-item ITEM_ID` | Approve one text, or all of an item's pending texts |
 | `uv run obr review edit TEXT_ID --body TEXT --reason R` | Replace a text with your own, which is approved. The model's text is kept |
@@ -253,7 +289,7 @@ A change to a public value writes a correction record, which the public correcti
 
 Corrections cover only changes to approved texts. Approving a pending text that no approved text preceded writes none, since nothing checked changed.
 
-**Reader reports.** Readers send a report about an item's summary, an argument, or its facts through the website's form, which writes to `reader_reports` with the insert-only `web_report` login. A report is a message of 10 to 2,000 characters and an optional `https://` link. Report text is untrusted: the dashboard and terminal show it escaped, and a link only as text. A filing with an open report goes to the front of the queue (oldest open report first), even when nothing else waits, and leaves the queue when its reports are resolved. Resolve a report as `fixed` (you changed something), `no_change`, or `spam`, with an optional note. In the dashboard, an item shows its open reports, each with Resolve, and there is a Resolve all. From the terminal, use `obr review resolve-report` and `resolve-reports`. A report can't be reopened.
+**Reader reports.** Readers send a report about an item's summary, an argument, or its facts through the website's form, which writes to `reader_reports` with the insert-only `web_report` login. A report is a message of 10 to 2,000 characters and an optional `https://` link. Report text is untrusted: the dashboard and terminal show it escaped, and a link only as text. A filing with an open report goes to the front of the queue (tier 1, oldest open report first), even when nothing else waits, and leaves the queue when its reports are resolved. Resolve a report as `fixed` (you changed something), `no_change`, or `spam`, with an optional note. In the dashboard, an item shows its open reports, each with Resolve, and there is a Resolve all. From the terminal, use `obr review resolve-report` and `resolve-reports`. A report can't be reopened.
 
 The form refuses a new report once an item has 20 open reports or 2,000 are open in all (message `report limit reached`). If a flood fills the limit, resolve the junk as `spam` with `resolve-reports ITEM_ID --status spam`, which frees the room.
 
