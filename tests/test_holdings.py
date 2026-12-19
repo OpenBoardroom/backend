@@ -130,3 +130,16 @@ def test_holdings_cli_fails_on_unmapped(
     assert code == 1
     assert "BRKB" in captured.err.splitlines()
     assert captured.out == ""
+
+
+@pytest.mark.parametrize(
+    "row",
+    ['"AAPL","APPLE","Tech","Equity","1","abc"', '"AAPL","APPLE","Tech"'],
+    ids=["bad weight", "short row"],
+)
+def test_read_holdings_rejects_malformed_rows(tmp_path: Path, row: str) -> None:
+    """A bad weight or a short row is a ValueError naming the file and ticker."""
+    path = tmp_path / "holdings.csv"
+    path.write_text(f"Ticker,Name,Sector,Asset Class,Market Value,Weight (%)\n{row}\n")
+    with pytest.raises(ValueError, match="holdings.csv"):
+        read_holdings(path)

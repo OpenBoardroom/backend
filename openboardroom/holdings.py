@@ -5,7 +5,7 @@ import csv
 import sys
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from openboardroom.companies import (
@@ -52,7 +52,7 @@ def read_holdings(path: Path) -> list[Holding]:
 
     Raises:
         ValueError: If there is no `Ticker` header row, a required column is
-            missing, or a weight isn't a number.
+            missing, or a row is short or has a weight that isn't a number.
     """
     with path.open(newline="", encoding="utf-8-sig") as f:
         lines = f.read().splitlines()
@@ -68,15 +68,24 @@ def read_holdings(path: Path) -> list[Holding]:
     required = ("Ticker", "Name", "Asset Class", "Weight (%)")
     if not reader.fieldnames or any(c not in reader.fieldnames for c in required):
         raise ValueError(f"{path}: expected columns {list(required)}, got {reader.fieldnames}")
-    return [
-        Holding(
-            ticker=r["Ticker"].strip(),
-            name=r["Name"].strip(),
-            asset_class=r["Asset Class"].strip(),
-            weight=Decimal(r["Weight (%)"].replace(",", "").strip()),
-        )
-        for r in reader
-    ]
+    holdings: list[Holding] = []
+    for r in reader:
+        try:
+            # A short row leaves the missing columns None, so .strip() raises.
+            holdings.append(
+                Holding(
+                    ticker=r["Ticker"].strip(),
+                    name=r["Name"].strip(),
+                    asset_class=r["Asset Class"].strip(),
+                    weight=Decimal(r["Weight (%)"].replace(",", "").strip()),
+                )
+            )
+        except (AttributeError, InvalidOperation):
+            raise ValueError(
+                f"{path}: line {reader.line_num} is malformed (short row or bad weight): "
+                f"{r.get('Ticker')!r}"
+            ) from None
+    return holdings
 
 
 def membership_rows(
