@@ -98,6 +98,12 @@ def read_holdings(path: Path) -> list[Holding]:
     return holdings
 
 
+def _edgar_ticker(group: list[Holding], aliases: dict[str, str]) -> str:
+    """The heaviest class's ticker, as EDGAR writes it (`BF B` aliased to `BF-B`)."""
+    heaviest = max(group, key=lambda h: h.weight).ticker
+    return aliases.get(heaviest, heaviest)
+
+
 def membership_rows(
     holdings: list[Holding],
     edgar: dict[str, tuple[str, str]],
@@ -118,7 +124,8 @@ def membership_rows(
         index: Index the holdings belong to (`sp500`).
         start: First day of membership for every row.
         aliases: Holdings ticker to the EDGAR ticker, for tickers the two write
-            differently (`BRKB` to `BRK-B`).
+            differently (`BRKB` to `BRK-B`). A new company named by an aliased
+            line takes the EDGAR ticker, which discover matches.
 
     Returns:
         The rows sorted by ticker, and the sorted Equity tickers EDGAR
@@ -139,7 +146,7 @@ def membership_rows(
     rows = [
         CompanyRow(
             cik=cik,
-            ticker=existing_tickers.get(cik) or max(group, key=lambda h: h.weight).ticker,
+            ticker=existing_tickers.get(cik) or _edgar_ticker(group, aliases),
             name=title,
             index=index,
             start_date=start,

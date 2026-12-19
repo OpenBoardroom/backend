@@ -70,8 +70,18 @@ def test_membership_rows_drops_non_equity() -> None:
     rows, unmapped = membership_rows(
         read_holdings(FIXTURE), EDGAR, {}, "sp500", START, {"BRKB": "BRK-B"}
     )
-    assert [r.ticker for r in rows] == ["AAPL", "BRKB", "GOOGL"]
+    assert [r.ticker for r in rows] == ["AAPL", "BRK-B", "GOOGL"]
     assert unmapped == []
+
+
+def test_membership_rows_new_company_takes_alias_target_ticker() -> None:
+    """A new company named by an aliased line takes EDGAR's ticker, so discover can match it."""
+    brown_forman = "0000014693"
+    edgar = {"BF-B": (brown_forman, "BROWN FORMAN CORP")}
+    rows, _ = membership_rows(
+        [holding("BF B", "0.02")], edgar, {}, "sp500", START, {"BF B": "BF-B"}
+    )
+    assert [(r.cik, r.ticker) for r in rows] == [(brown_forman, "BF-B")]
 
 
 def test_membership_rows_reports_unmapped() -> None:
