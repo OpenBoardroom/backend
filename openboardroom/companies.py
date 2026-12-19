@@ -128,6 +128,20 @@ class CoveredCompany:
     memberships: list[MembershipRange]
 
 
+def ticker_key(ticker: str) -> str:
+    """Normalize a ticker so lists that spell class shares differently match.
+
+    EDGAR writes class shares with a dash (BRK-B); other lists use a dot (BRK.B).
+
+    Args:
+        ticker: Ticker as any list writes it.
+
+    Returns:
+        The stripped, upper-case ticker with dots as dashes.
+    """
+    return ticker.strip().upper().replace(".", "-")
+
+
 def _pad_cik(raw: str) -> str:
     cik = raw.strip()
     if not cik.isdigit() or len(cik) > 10:
@@ -458,3 +472,11 @@ def register(subparsers: SubParsers) -> None:
         help=f"Company CIKs CSV to load (default: {DEFAULT_CIKS_CSV})",
     )
     sync.set_defaults(func=_run_sync)
+    holdings = actions.add_parser(
+        "holdings",
+        help="Print companies-CSV rows for an iShares holdings file (nothing is written).",
+    )
+    # Imported here because holdings.py imports this module.
+    from openboardroom.holdings import add_arguments
+
+    add_arguments(holdings)

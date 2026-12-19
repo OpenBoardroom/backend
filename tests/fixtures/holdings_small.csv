@@ -1,0 +1,19 @@
+iShares S&P 100 ETF
+Fund Holdings as of,"Nov 19, 2026"
+Inception Date,"Oct 23, 2000"
+Shares Outstanding,"53,700,000.00"
+Stock,"-"
+Bond,"-"
+Cash,"-"
+Other,"-"
+
+Ticker,Name,Sector,Asset Class,Market Value,Weight (%),Notional Value,Quantity,Price,Location,Exchange,Currency,FX Rate,Market Currency,Accrual Date
+"AAPL","APPLE","Information Technology","Equity","1,000,000.00","11.28","1,000,000.00","1,000.00","100.00","United States","NASDAQ","USD","1.00","USD","-"
+"GOOGL","ALPHABET CLASS A","Communication","Equity","1,000,000.00","3.54","1,000,000.00","1,000.00","100.00","United States","NASDAQ","USD","1.00","USD","-"
+"GOOG","ALPHABET CLASS C","Communication","Equity","1,000,000.00","2.85","1,000,000.00","1,000.00","100.00","United States","NASDAQ","USD","1.00","USD","-"
+"BRKB","BERKSHIRE HATHAWAY INC CLASS B","Financials","Equity","1,000,000.00","2.36","1,000,000.00","1,000.00","100.00","United States","NYSE","USD","1.00","USD","-"
+"XTSLA","BLK CSH FND TREASURY SL AGENCY","Cash and/or Derivatives","Money Market","1,000,000.00","0.10","1,000,000.00","1,000.00","100.00","United States","-","USD","1.00","USD","-"
+"ESZ6","S&P500 EMINI DEC 26","Cash and/or Derivatives","Futures","1,000,000.00","0.00","1,000,000.00","1,000.00","100.00","United States","Index And Options Market","USD","1.00","USD","-"
+"USD","USD CASH","Cash and/or Derivatives","Cash","1,000,000.00","0.06","1,000,000.00","1,000.00","100.00","United States","-","USD","1.00","USD","-"
+
+This information should not be relied upon as research, investment advice, or a recommendation regarding any products, strategies, or any security in particular.

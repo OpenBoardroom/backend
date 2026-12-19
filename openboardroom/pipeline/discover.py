@@ -16,6 +16,7 @@ from openboardroom.companies import (
     MembershipRange,
     SubParsers,
     covered_companies,
+    ticker_key,
 )
 from openboardroom.config import Settings
 from openboardroom.edgar import EdgarClient, EdgarError
@@ -186,17 +187,12 @@ def _submissions(client: EdgarClient, cik: str, start: date) -> list[Row]:
     return rows
 
 
-def _ticker_key(ticker: str) -> str:
-    # EDGAR writes class shares with a dash (BRK-B); other lists use a dot (BRK.B).
-    return ticker.strip().upper().replace(".", "-")
-
-
 def _edgar_ciks_by_ticker(client: EdgarClient) -> dict[str, str]:
     """Map normalized tickers to 10-digit CIKs from EDGAR's company tickers file."""
     ciks: dict[str, str] = {}
     for entry in client.company_tickers().values():
         try:
-            ciks[_ticker_key(str(entry["ticker"]))] = f"{int(entry['cik_str']):010d}"
+            ciks[ticker_key(str(entry["ticker"]))] = f"{int(entry['cik_str']):010d}"
         except (KeyError, TypeError, ValueError):
             raise EdgarError(
                 f"EDGAR company tickers file has a malformed entry: {entry!r}"
@@ -333,7 +329,7 @@ def discover(
         conn, COVERED_INDEXES, start - MEMBERSHIP_LOOKBACK, end + MEMBERSHIP_LOOKAHEAD
     )
     for company in covered:
-        edgar_cik = edgar_ciks.get(_ticker_key(company.ticker))
+        edgar_cik = edgar_ciks.get(ticker_key(company.ticker))
         linked = {
             row[0]
             for row in conn.execute(
