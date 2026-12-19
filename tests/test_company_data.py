@@ -1,5 +1,7 @@
 """Tests on the committed company data files (data/companies.csv, data/company_ciks.csv)."""
 
+import hashlib
+import re
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -36,11 +38,15 @@ def test_no_cik_twice_within_an_index() -> None:
 
 
 def test_header_records_ivv_source() -> None:
-    """The header comments name the IVV file and its checksum."""
+    """The header names the IVV file, and its recorded sha256 matches the saved file."""
     comments = [line for line in COMPANIES.read_text().splitlines() if line.startswith("#")]
     text = "\n".join(comments)
     assert "IVV" in text
-    assert "sha256" in text
+    match = re.search(r"data/sources/(IVV_holdings_[0-9-]+\.csv), sha256 ([0-9a-f]+)", text)
+    assert match, "header must name the IVV file and its sha256"
+    name, recorded = match.groups()
+    assert len(recorded) == 64
+    assert recorded == hashlib.sha256((DATA / "sources" / name).read_bytes()).hexdigest()
 
 
 def test_real_data_syncs_idempotently(conn: psycopg.Connection) -> None:
