@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 import psycopg
+import pytest
 
 from openboardroom.companies import SyncResult, read_companies_csv, sync_companies
 
@@ -37,16 +38,34 @@ def test_no_cik_twice_within_an_index() -> None:
     assert [key for key, n in counts.items() if n > 1] == []
 
 
-def test_header_records_ivv_source() -> None:
-    """The header names the IVV file, and its recorded sha256 matches the saved file."""
+def _ivv_source() -> tuple[str, str]:
+    """The IVV file name and sha256 recorded in the companies.csv header."""
     comments = [line for line in COMPANIES.read_text().splitlines() if line.startswith("#")]
     text = "\n".join(comments)
     assert "IVV" in text
     match = re.search(r"data/sources/(IVV_holdings_[0-9-]+\.csv), sha256 ([0-9a-f]+)", text)
     assert match, "header must name the IVV file and its sha256"
     name, recorded = match.groups()
+    return name, recorded
+
+
+def test_header_records_ivv_source() -> None:
+    """The header names the IVV file and records a full sha256."""
+    _, recorded = _ivv_source()
     assert len(recorded) == 64
-    assert recorded == hashlib.sha256((DATA / "sources" / name).read_bytes()).hexdigest()
+
+
+def test_recorded_sha256_matches_saved_ivv_file() -> None:
+    """The recorded sha256 matches the saved IVV file, where that file exists.
+
+    ``data/sources/`` is gitignored (BlackRock's terms forbid redistribution),
+    so a fresh clone, CI included, has no file to hash.
+    """
+    name, recorded = _ivv_source()
+    path = DATA / "sources" / name
+    if not path.exists():
+        pytest.skip(f"{path.name} is not saved here (data/sources/ is gitignored)")
+    assert recorded == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_real_data_syncs_idempotently(conn: psycopg.Connection) -> None:
