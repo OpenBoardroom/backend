@@ -52,7 +52,7 @@ def test_cli_queue_lists_oldest_first(
     out = capsys.readouterr().out.splitlines()
     assert out[0].split() == ["0000000001-26-000001", "BRK-B", "in_review", "12", "pending"]
     assert out[1].endswith("15 pending, 2 to write by hand")
-    assert out[-1] == "2 filings in the queue"
+    assert out[-1].startswith("2 filings in the queue: 0 in review, 0 unchecked")
 
 
 @pytest.mark.parametrize(

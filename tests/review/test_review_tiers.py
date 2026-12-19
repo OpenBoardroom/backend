@@ -1,16 +1,18 @@
 """Tests for the review queue's triage tiers and the walk that follows them (BR-76)."""
 
+import argparse
 import io
 from datetime import date
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import psycopg
+import pytest
 from review_seed import add_8k, items, seed_filing
 from review_web_client import get, location, post, text
 from review_web_seed import add_nominee_change, approve_all
 
-from openboardroom.review import session, store, walk
+from openboardroom.review import cli, session, store, walk
 from openboardroom.review.walk import Position
 
 TODAY = date(2027, 1, 15)
@@ -247,3 +249,52 @@ def test_dashboard_stays_on_item_with_arrival_tier(conn: psycopg.Connection) -> 
     assert location(response) == f"/filing/{_acc(1)}/item/{item.id}?tier=3"
     page = text(get(conn, location(response)))
     assert _query(_skip_href(page))["tier"] == ["3"]
+
+
+def _summary_only(kind: str, count: int) -> list[dict[str, Any]]:
+    """``count`` items of ``kind``."""
+    return [
+        {
+            "number": n, "part": "", "title": f"Item {n}", "type": kind,
+            "category": "shareholder_proposal" if kind == "shareholder" else "other",
+            "effect": "precatory" if kind == "shareholder" else "binding",
+            "board_recommendation": "against" if kind == "shareholder" else "for",
+            "summary": "A summary.", "discussion": None, "source_quote": f"quote {n}",
+        }
+        for n in range(1, count + 1)
+    ]  # fmt: skip
+
+
+def _seed_progress(conn: psycopg.Connection) -> None:
+    for n, kind, count, day in (
+        (2, "shareholder", 2, date(2027, 1, 20)),
+        (3, "shareholder", 1, date(2027, 3, 1)),
+        (4, "management", 3, date(2027, 1, 20)),
+    ):
+        seed_filing(
+            conn, _acc(n), cik=f"00000000{n:02d}", ticker=f"T{n}", meeting_date=day,
+            item_list=_summary_only(kind, count),
+        )  # fmt: skip
+    # Seeding writes a summary and both arguments per item; keep one text each.
+    conn.execute("delete from item_texts where kind <> 'summary'")
+    add_8k(conn, "0000000002-27-000009", "2026-01-05", cik="0000000002", stage="in_review")
+
+
+def test_queue_counts(conn: psycopg.Connection) -> None:
+    _seed_progress(conn)
+
+    assert store.queue_counts(conn, TODAY) == store.QueueCounts(1, 2, 6)
+
+
+def test_queue_cli_prints_progress_line(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_progress(conn)
+    monkeypatch.setattr(store, "new_york_today", lambda: TODAY)
+
+    assert cli._queue(conn, argparse.Namespace(), "quinn") == 0  # pyright: ignore[reportPrivateUsage]
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "4 filings in the queue: 1 in review, 2 unchecked shareholder-proposal texts with a "
+        "meeting in the next 30 days, 6 unchecked texts in all"
+    )

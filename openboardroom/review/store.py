@@ -335,6 +335,52 @@ def queue(conn: psycopg.Connection, today: date | None = None) -> list[QueuedFil
     return sorted(queued, key=lambda q: q.key)
 
 
+@dataclass(frozen=True)
+class QueueCounts:
+    """How much review is left.
+
+    Attributes:
+        in_review: Filings of any form at ``in_review``.
+        shareholder_soon: Unchecked texts on shareholder items whose meeting is
+            today or within the next 30 days.
+        unchecked: All unchecked texts (``pending`` or ``needs_manual``, latest
+            version) on ``checked`` and ``published`` filings.
+    """
+
+    in_review: int
+    shareholder_soon: int
+    unchecked: int
+
+
+def queue_counts(conn: psycopg.Connection, today: date) -> QueueCounts:
+    """Count what the queue still holds, for its progress line.
+
+    Args:
+        conn: Database connection.
+        today: Today, from which the next 30 days run.
+
+    Returns:
+        The counts.
+    """
+    row = conn.execute(
+        f"""
+        select (select count(*) from filings where stage = 'in_review'),
+               count(*) filter (where bi.type = 'shareholder'
+                                and m.meeting_date between %(today)s and %(today)s + 30),
+               count(*)
+        from filings f
+        join meetings m on m.proxy_filing_id = f.id
+        join ballot_items bi on bi.meeting_id = m.id
+        join ({_LATEST_TEXTS}) t on t.ballot_item_id = bi.id
+        where f.stage in ('checked', 'published')
+          and t.review_status in ('pending', 'needs_manual')
+        """,
+        {"today": today},
+    ).fetchone()
+    assert row is not None
+    return QueueCounts(*row)
+
+
 def arrival_key(
     conn: psycopg.Connection, accession: str, tier: int, today: date
 ) -> tuple[Any, ...] | None:
