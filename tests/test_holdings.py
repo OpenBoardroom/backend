@@ -143,3 +143,17 @@ def test_read_holdings_rejects_malformed_rows(tmp_path: Path, row: str) -> None:
     path.write_text(f"Ticker,Name,Sector,Asset Class,Market Value,Weight (%)\n{row}\n")
     with pytest.raises(ValueError, match="holdings.csv"):
         read_holdings(path)
+
+
+def test_read_holdings_accepts_market_weight_column_and_dash_for_futures(tmp_path: Path) -> None:
+    """IVV's file names the weight column `Market Weight`."""
+    path = tmp_path / "holdings.csv"
+    path.write_text(
+        "Ticker,Name,Type,Asset Class,Market Weight\n"
+        '"AAPL","APPLE","EQUITY","Equity","7.70"\n'
+        '"ESH7","S&P500 EMINI","INDEX","Futures","-"\n'
+    )
+    assert read_holdings(path) == [
+        Holding(ticker="AAPL", name="APPLE", asset_class="Equity", weight=Decimal("7.70")),
+        Holding(ticker="ESH7", name="S&P500 EMINI", asset_class="Futures", weight=Decimal(0)),
+    ]

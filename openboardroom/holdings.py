@@ -19,6 +19,7 @@ from openboardroom.config import ConfigError, Settings
 from openboardroom.edgar import EdgarClient, EdgarError
 
 EQUITY = "Equity"
+WEIGHT_COLUMNS = ("Weight (%)", "Market Weight")
 
 
 @dataclass(frozen=True)
@@ -65,19 +66,28 @@ def read_holdings(path: Path) -> list[Holding]:
             break
         body.append(line)
     reader = csv.DictReader(body)
-    required = ("Ticker", "Name", "Asset Class", "Weight (%)")
-    if not reader.fieldnames or any(c not in reader.fieldnames for c in required):
-        raise ValueError(f"{path}: expected columns {list(required)}, got {reader.fieldnames}")
+    required = ("Ticker", "Name", "Asset Class")
+    fields = reader.fieldnames or []
+    # OEF's file calls the weight "Weight (%)"; IVV's calls it "Market Weight".
+    weight_column = next((c for c in WEIGHT_COLUMNS if c in fields), None)
+    if weight_column is None or any(c not in fields for c in required):
+        raise ValueError(
+            f"{path}: expected columns {[*required, ' or '.join(WEIGHT_COLUMNS)]}, got {fields}"
+        )
     holdings: list[Holding] = []
     for r in reader:
         try:
             # A short row leaves the missing columns None, so .strip() raises.
+            asset_class = r["Asset Class"].strip()
+            raw_weight = r[weight_column].replace(",", "").strip()
+            # IVV writes "-" for the weight of futures and of equity lines under 0.005%.
+            weight = Decimal(0) if raw_weight == "-" else Decimal(raw_weight)
             holdings.append(
                 Holding(
                     ticker=r["Ticker"].strip(),
                     name=r["Name"].strip(),
-                    asset_class=r["Asset Class"].strip(),
-                    weight=Decimal(r["Weight (%)"].replace(",", "").strip()),
+                    asset_class=asset_class,
+                    weight=weight,
                 )
             )
         except (AttributeError, InvalidOperation):

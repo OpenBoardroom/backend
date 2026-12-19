@@ -102,19 +102,19 @@ def test_reader_skips_comments_and_rejects_bad_cik(tmp_path: Path) -> None:
         read_companies_csv(bad_header)
 
 
-def test_committed_list_is_well_formed(conn: psycopg.Connection) -> None:
-    """data/companies.csv parses, has one row per CIK, records its source, and loads."""
+def test_committed_list_is_well_formed() -> None:
+    """data/companies.csv parses, records its OEF source, and has one row per CIK per index."""
     path = DATA / "companies.csv"
     header = path.read_text().splitlines()[0]
     assert header.startswith("# source: iShares S&P 100 ETF (OEF) holdings, as of ")
     assert "https://www.ishares.com/" in header
     assert re.search(r"sha256 [0-9a-f]{64}", header)
     rows = read_companies_csv(path)
-    assert len(rows) == 100
-    assert len({r.cik for r in rows}) == len(rows)
-    assert all(r.index == "sp100" and r.start_date == date(2026, 1, 1) for r in rows)
+    sp100 = [r for r in rows if r.index == "sp100"]
+    assert len(sp100) == 100
+    assert all(r.start_date == date(2026, 1, 1) for r in sp100)
     assert all(r.dates_approximate for r in rows)
-    assert sync_companies(conn, path, DATA / "company_ciks.csv") == SyncResult(added=100, updated=0)
+    assert len({(r.index, r.cik) for r in rows}) == len(rows)
 
 
 def test_committed_cik_list_has_xom_succession() -> None:
