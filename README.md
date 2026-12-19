@@ -162,7 +162,7 @@ The 2027 season covers the S&P 500 (spec `2026-12-18-sp500-2027-season-design.md
 uv run --env-file .env obr companies holdings PATH --index sp500 --start 2027-01-01 [--alias "BRK B=BRK-B" --alias "BF B=BF-B"] [--csv data/companies.csv]
 ```
 
-It prints rows to stdout. Update `data/companies.csv` and its header by hand, then sync. Index changes during 2027 are recorded by hand too: an `end_date` for a company that leaves, a new row for one that joins.
+It prints rows to stdout. It will also print lines that were excluded by hand last time, whenever EDGAR maps their tickers: the `data/companies.csv` header lists them (HOLX and the `SKYD/WS US` warrant, for the 2026-12-17 file). Drop the lines the header lists as excluded, and check any new Equity line that isn't a common share. Update `data/companies.csv` and its header by hand, then sync. Index changes during 2027 are recorded by hand too: an `end_date` for a company that leaves, a new row for one that joins.
 
 **Measured run (January 2027):** discover — TBD; fetch — TBD.
 
