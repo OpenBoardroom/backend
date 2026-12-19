@@ -12,7 +12,7 @@ from decimal import Decimal
 
 import psycopg
 
-from openboardroom.companies import covered_companies
+from openboardroom.companies import COVERED_INDEXES, covered_companies
 
 # A proxy whose meeting falls in another season isn't this season's (a fall
 # proxy for a December meeting belongs to that year, not the next).
@@ -22,7 +22,6 @@ _NOT_ANOTHER_SEASON = """
 """
 # A results filing this soon after a meeting is taken as that meeting's (BR-34).
 LINK_DAYS = 30
-INDEX = "sp100"
 
 
 @dataclass(frozen=True)
@@ -237,7 +236,7 @@ def not_checked(conn: psycopg.Connection, season: int, today: date) -> list[tupl
     last = min(date(season, 12, 31), today)
     held = {m.company_id for m in meetings(conn, season, today, held_only=False)}
     out: list[tuple[str, str]] = []
-    for company in covered_companies(conn, INDEX, first, last):
+    for company in covered_companies(conn, COVERED_INDEXES, first, last):
         if company.company_id in held:
             continue
         row = conn.execute(

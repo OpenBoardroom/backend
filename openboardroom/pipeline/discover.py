@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 import psycopg
 
 from openboardroom.companies import (
+    COVERED_INDEXES,
     CikRange,
     MembershipRange,
     SubParsers,
@@ -279,12 +280,13 @@ def discover(
     client: EdgarClient,
     start: date,
     end: date,
-    index: str = "sp100",
     *,
     today: date | None = None,
     cache_dir: Path | None = None,
 ) -> DiscoverResult:
     """Record new filings of the companies covered during `start`..`end`.
+
+    Covered means a member of any index in `COVERED_INDEXES`.
 
     Every CIK range of each covered company is polled. A DEF 14A, DEFA14A, or
     8-K or 8-K/A listing item 5.07 is kept only if its filing date is inside the window
@@ -308,7 +310,6 @@ def discover(
         client: EDGAR client.
         start: First day of the window.
         end: Last day of the window.
-        index: Index whose members are covered.
         today: The day of the run, for gap detection; today when None.
         cache_dir: Root of the filing cache, where gap detection caches the
             documents it reads; none when None.
@@ -329,7 +330,7 @@ def discover(
     # Widened so every membership that could match a filing dated in the window
     # is listed, even one starting after `end` or ending before `start`.
     covered = covered_companies(
-        conn, index, start - MEMBERSHIP_LOOKBACK, end + MEMBERSHIP_LOOKAHEAD
+        conn, COVERED_INDEXES, start - MEMBERSHIP_LOOKBACK, end + MEMBERSHIP_LOOKAHEAD
     )
     for company in covered:
         edgar_cik = edgar_ciks.get(_ticker_key(company.ticker))
