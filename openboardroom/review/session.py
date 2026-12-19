@@ -5,7 +5,7 @@ from typing import TextIO
 
 import psycopg
 
-from openboardroom.review import render, store
+from openboardroom.review import render, store, walk
 from openboardroom.review.store import ItemView, ReviewError
 
 ITEM_PROMPT = "[a]pprove item, approve [t]ext ID, [e]dit ID, [r]eject ID, [s]kip, [q]uit > "
@@ -191,7 +191,7 @@ def run(conn: psycopg.Connection, reviewer: str, ask: Callable[[str], str], out:
             if view is None:
                 continue
             out.write(render.filing(view))
-            for item in view.items:
+            for item in walk.item_order(view):
                 _review_item(
                     conn, reviewer, ask, out, (view.accession, view.source_url), item, tally
                 )

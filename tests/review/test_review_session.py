@@ -6,7 +6,7 @@ from collections.abc import Callable
 import psycopg
 from review_seed import seed_filing
 
-from openboardroom.review import session
+from openboardroom.review import render, session, store
 
 
 def _asker(answers: list[str]) -> Callable[[str], str]:
@@ -34,10 +34,33 @@ def test_session_approve_item_then_quit(conn: psycopg.Connection) -> None:
 
     made = session.run(conn, "quinn", _asker(["a", "q"]), out)
 
+    # The shareholder proposal (item 2) comes first, so "a" approves its three texts.
     assert made == 3
-    assert {s for _, s in _statuses(conn, seeded.item_ids[0])} == {"approved"}
-    assert {s for _, s in _statuses(conn, seeded.item_ids[1])} == {"pending"}
+    assert {s for _, s in _statuses(conn, seeded.item_ids[1])} == {"approved"}
+    assert {s for _, s in _statuses(conn, seeded.item_ids[0])} == {"pending"}
     assert "AAPL 0000320193-26-000001" in out.getvalue()
+
+
+def test_session_shows_shareholder_item_before_earlier_management_item(
+    conn: psycopg.Connection,
+) -> None:
+    # Spec §4: within a filing, shareholder proposals come before management items.
+    seed_filing(conn)  # item 1 is the election, item 2 the shareholder proposal
+    view = store.load(conn, "0000320193-26-000001")
+    assert view is not None
+    overview = len(render.filing(view))  # the whole filing, in ballot order, comes first
+    out = io.StringIO()
+    prompted: list[str] = []
+
+    def ask(prompt: str) -> str:
+        prompted.append(out.getvalue()[overview:])
+        return "s"
+
+    session.run(conn, "quinn", ask, out)
+
+    first, second = prompted
+    assert "Report on Water Use" in first and "Election of Directors" not in first
+    assert "Election of Directors" in second[len(first) :]
 
 
 def test_session_reject_asks_for_reason_then_approves_rest(conn: psycopg.Connection) -> None:
@@ -50,7 +73,7 @@ def test_session_reject_asks_for_reason_then_approves_rest(conn: psycopg.Connect
     assert text_id is not None
 
     made = session.run(
-        conn, "quinn", _asker(["s", f"r {text_id[0]}", "drops a figure", "a"]), io.StringIO()
+        conn, "quinn", _asker([f"r {text_id[0]}", "drops a figure", "a"]), io.StringIO()
     )
 
     assert made == 3
@@ -70,7 +93,9 @@ def test_session_edit_and_bad_input(conn: psycopg.Connection) -> None:
     ).fetchone()
     assert summary is not None
 
-    answers = ["x", "t 999999", f"e {summary[0]}", "Elect directors.", ".", "shorter", "y", "q"]
+    # "s" skips the shareholder proposal, shown first, to reach the election.
+    answers = ["s", "x", "t 999999", f"e {summary[0]}", "Elect directors.", ".", "shorter", "y",
+               "q"]  # fmt: skip
     made = session.run(conn, "quinn", _asker(answers), out)
 
     assert made == 1
@@ -93,7 +118,7 @@ def test_session_review_error_is_shown_and_reprompted(conn: psycopg.Connection) 
     assert summary is not None
     out = io.StringIO()
 
-    session.run(conn, "quinn", _asker([f"r {summary[0]}", " ", "q"]), out)
+    session.run(conn, "quinn", _asker(["s", f"r {summary[0]}", " ", "q"]), out)
 
     assert "a reason is required" in out.getvalue()
 
@@ -148,7 +173,8 @@ def test_session_approves_one_text(conn: psycopg.Connection) -> None:
     ).fetchone()
     assert summary is not None
 
-    assert session.run(conn, "quinn", _asker([f"t {summary[0]}", "q"]), io.StringIO()) == 1
+    # "s" skips the shareholder proposal, shown first, to reach the election.
+    assert session.run(conn, "quinn", _asker(["s", f"t {summary[0]}", "q"]), io.StringIO()) == 1
     assert ("summary", "approved") in _statuses(conn, seeded.item_ids[0])
 
 
@@ -197,7 +223,7 @@ def test_session_edit_reads_until_dot_and_confirms(conn: psycopg.Connection) -> 
     summary = _text_id(conn, seeded.item_ids[0], "summary")
     out = io.StringIO()
 
-    answers = [f"e {summary}", "Line one.", "a", ".", "joined", "n",
+    answers = ["s", f"e {summary}", "Line one.", "a", ".", "joined", "n",
                f"e {summary}", "Line one.", "Line two.", ".", "two lines", "y", "q"]  # fmt: skip
     made = session.run(conn, "quinn", _asker(answers), out)
 
@@ -217,7 +243,7 @@ def test_session_shows_item_before_each_prompt(conn: psycopg.Connection) -> None
     proponent = _text_id(conn, seeded.item_ids[1], "proponent_argument")
     out = io.StringIO()
 
-    session.run(conn, "quinn", _asker(["s", f"r {proponent}", "missing figure", "q"]), out)
+    session.run(conn, "quinn", _asker([f"r {proponent}", "missing figure", "q"]), out)
 
     assert f"[{proponent}] proponent_argument v1 model rejected" in out.getvalue()
 
@@ -229,7 +255,7 @@ def test_session_refuses_blank_edit_before_asking_more(conn: psycopg.Connection)
     summary = _text_id(conn, seeded.item_ids[0], "summary")
     out = io.StringIO()
 
-    made = session.run(conn, "quinn", _asker([f"e {summary}", ".", "q"]), out)
+    made = session.run(conn, "quinn", _asker(["s", f"e {summary}", ".", "q"]), out)
 
     assert made == 0
     assert "an empty text can't be saved" in out.getvalue()

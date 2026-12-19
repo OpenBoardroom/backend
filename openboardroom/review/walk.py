@@ -3,10 +3,10 @@
 The walk visits the same things as `obr review next` (`session.run`), with the
 queue's filings in the same triage order (`store.queue`). Within a filing, its
 items with an open text come first (shareholder items, then the rest, each in
-ballot order; the CLI still goes in ballot order), then its pending supplement
-changes, then the decision on a filing in review. The reviewer's place is a
-`Position`, carried in the URL with the tier the filing had on arrival, so
-skipping writes nothing and a restart loses nothing.
+ballot order), then its pending supplement changes, then the decision on a
+filing in review. The reviewer's place is a `Position`, carried in the URL with
+the tier the filing had on arrival, so skipping writes nothing and a restart
+loses nothing.
 """
 
 import re
@@ -62,14 +62,14 @@ def is_open(item: store.ItemView) -> bool:
     return bool(item.reports) or any(text.review_status in OPEN for text in item.texts)
 
 
-def _item_order(view: store.FilingView) -> list[store.ItemView]:
+def item_order(view: store.FilingView) -> list[store.ItemView]:
     """The filing's items, shareholder items first, each group in ballot order (spec §4)."""
     return sorted(view.items, key=lambda item: item.fields.get("type") != "shareholder")
 
 
 def positions(view: store.FilingView) -> list[Position]:
     """The filing's open positions, in walk order."""
-    found = [Position(view.accession, "item", item.id) for item in _item_order(view)
+    found = [Position(view.accession, "item", item.id) for item in item_order(view)
              if is_open(item)]  # fmt: skip
     if view.changes:
         found.append(Position(view.accession, "changes"))
@@ -88,7 +88,7 @@ def first(conn: psycopg.Connection, accession: str) -> Position:
 def _key(view: store.FilingView, at: Position) -> tuple[int, int]:
     """Order positions within a filing: items as `positions` lists them, then changes, decide."""
     if at.step == "item":
-        ids = [item.id for item in _item_order(view)]
+        ids = [item.id for item in item_order(view)]
         return (0, ids.index(at.item_id) if at.item_id in ids else len(ids))
     return (1, 0) if at.step == "changes" else (2, 0)
 
@@ -139,6 +139,13 @@ def next_after(
     today: date | None = None,
 ) -> Position | None:
     """The next open position after ``at``, wrapping round to the start of the queue.
+
+    First come ``at``'s own later positions. Then the walk goes on through the
+    queue in key order from the place ``at``'s filing takes in its arrival tier
+    (`store.arrival_key`), and wraps round to the filings before that place.
+    Reported (tier-1) filings don't jump ahead of the rest: when the reviewer
+    is past them they come round on the wrap, so skipping can never bounce
+    between a few filings and starve the rest of the queue.
 
     Args:
         conn: Database connection.
