@@ -164,7 +164,7 @@ uv run --env-file .env obr companies holdings PATH --index sp500 --start 2027-01
 
 It prints rows to stdout. It will also print lines that were excluded by hand last time, whenever EDGAR maps their tickers: the `data/companies.csv` header lists them (HOLX and the `SKYD/WS US` warrant, for the 2026-12-17 file). Drop the lines the header lists as excluded, and check any new Equity line that isn't a common share. Update `data/companies.csv` and its header by hand, then sync. Index changes during 2027 are recorded by hand too: an `end_date` for a company that leaves, a new row for one that joins.
 
-**Measured run (January 2027):** discover — TBD; fetch — TBD.
+**Measured first run (2026-12-19, `--since 2026-10-01`):** discover made 501 EDGAR requests in 332 s (1.5 per second) and found 100 new proxies; fetch made 100 requests in 46 s (2.2 per second). Both averages are well under the limiter's cap, `OBR_EDGAR_MAX_RPS` (default 8, which also bounds the peak). Discover makes about one request per covered company, so a weekly run takes about the same time; fetch scales with the number of new filings.
 
 **Disk.** The cache needs about 2 GB for the S&P 500, at about 0.4 GB per 100-company season **(estimate)**.
 
