@@ -127,6 +127,16 @@ def test_committed_cik_list_has_xom_succession() -> None:
     ]
 
 
+def test_committed_cik_list_has_sysco_succession() -> None:
+    """data/company_ciks.csv records Sysco's change of filer on 2026-12-16."""
+    rows = read_company_ciks_csv(DATA / "company_ciks.csv")
+    syy = [(r.cik, r.valid_from, r.valid_to) for r in rows if r.ticker == "SYY"]
+    assert syy == [
+        ("0000096021", date(1900, 1, 1), date(2026, 12, 15)),
+        ("0002134688", date(2026, 12, 16), None),
+    ]
+
+
 def test_companies_sync_without_user_agent(
     monkeypatch: pytest.MonkeyPatch,
     role_urls: dict[str, str],
