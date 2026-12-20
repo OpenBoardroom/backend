@@ -1,5 +1,9 @@
 # source: CIKs other than a company's current one (companies.csv), with the dates each was in use. A current CIK not listed here is recorded as in use since 1900-01-01 (start not recorded).
 # XOM: change of filer per ExxonMobil Holdings Corp Form 8-K12B effective 2026-07-01 (spec §4, update 2026-11-21). 0000034088 valid_from 1994-03-04 is the earliest filingFrom in EDGAR's submissions data for that CIK (filings.files, fetched 2026-11-21); EDGAR's electronic records start around then, so the CIK was in use earlier (verify)
+# SYY: change of filer per Sysco Holdings Corp Form 8-K12B (0001104659-26-137625) effective 2026-12-16, holding company reorganization; predecessor Sysco Corporation, CIK 0000096021, ticker unchanged (checked by Quinn, 2026-12-19). 0000096021 valid_from 1900-01-01 means its start isn't recorded.
+# TPL: Form 8-K12B (0001104659-26-125225) effective 2026-11-17 is a redomestication that kept CIK 0001811074 and the ticker (checked by Quinn, 2026-12-19), so it needs no row here.
 ticker,cik,valid_from,valid_to,note
 XOM,0000034088,1994-03-04,2026-06-30,"Exxon Mobil Corp; succeeded by ExxonMobil Holdings Corp (8-K12B 2026-07-01)"
 XOM,0002115436,2026-07-01,,
+SYY,0000096021,1900-01-01,2026-12-15,"Sysco Corporation; succeeded by Sysco Holdings Corp (8-K12B 2026-12-16)"
+SYY,0002134688,2026-12-16,,
