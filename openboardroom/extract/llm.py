@@ -48,6 +48,9 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _CUSTOM_ID = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 # A batch error a retry would only repeat: the request itself is malformed.
 _DETERMINISTIC_ERROR = "invalid_request_error"
+# The API's message for a request over the model's input limit (BR-82): such a
+# filing goes to a person, since sending it again would only fail again.
+TOO_LONG_MESSAGE = "prompt is too long"
 # Longest API error message kept in a detail; the API writes it, so cap it.
 _MAX_ERROR_MESSAGE = 300
 
@@ -81,6 +84,7 @@ class Outcome:
         output_tokens: Output tokens from the response's usage.
         detail: Why it was refused or failed, with the request id when known.
             Never contains the API key or the request body.
+        too_long: The API rejected the prompt as over the model's input limit.
     """
 
     status: Literal["succeeded", "refused", "failed"]
@@ -89,6 +93,7 @@ class Outcome:
     input_tokens: int | None
     output_tokens: int | None
     detail: str | None
+    too_long: bool = False
 
 
 @dataclass(frozen=True)
@@ -199,11 +204,32 @@ def outcome_from_message(message: Message | BetaMessage) -> Outcome:
     return _outcome(message, "succeeded", None, cast(dict[str, object], output))
 
 
+def _too_long(kind: str | None, message: str) -> bool:
+    return kind == _DETERMINISTIC_ERROR and TOO_LONG_MESSAGE in message
+
+
+def _capped(message: str) -> str:
+    if len(message) > _MAX_ERROR_MESSAGE:
+        return message[:_MAX_ERROR_MESSAGE] + "..."
+    return message
+
+
 def _error_outcome(error: anthropic.APIError) -> Outcome:
     detail = type(error).__name__
+    too_long = False
     if isinstance(error, anthropic.APIStatusError):
         detail += f": status {error.status_code}, request {error.request_id}"
-    return Outcome("failed", None, None, None, None, detail)
+        # A 400 is our request's fault: keep the API's own message (never the
+        # request body), so a reviewer can see why, as batch errors do.
+        body: object = error.body
+        inner = cast(dict[str, object], body).get("error") if isinstance(body, dict) else None
+        if error.status_code == 400 and isinstance(inner, dict):
+            fields = cast(dict[str, object], inner)
+            kind, message = fields.get("type"), fields.get("message")
+            if isinstance(message, str):
+                detail += f": {_capped(message)}"
+                too_long = _too_long(kind if isinstance(kind, str) else None, message)
+    return Outcome("failed", None, None, None, None, detail, too_long)
 
 
 def run_direct(
@@ -473,19 +499,17 @@ def batch_status(client: anthropic.Anthropic, batch_id: str) -> Literal["in_prog
     return "ended" if status == "ended" else "in_progress"
 
 
-def _failed(detail: str, retry: bool = True) -> BatchResult:
-    return BatchResult(Outcome("failed", None, None, None, None, detail), retry)
+def _failed(detail: str, retry: bool = True, too_long: bool = False) -> BatchResult:
+    return BatchResult(Outcome("failed", None, None, None, None, detail, too_long), retry)
 
 
 def _errored(error: ErrorResponse) -> BatchResult:
     """Keep the error's type and message, never the request body or key."""
     kind, message = error.error.type, error.error.message
-    if len(message) > _MAX_ERROR_MESSAGE:
-        message = message[:_MAX_ERROR_MESSAGE] + "..."
-    detail = f"batch errored: {kind}: {message}"
+    detail = f"batch errored: {kind}: {_capped(message)}"
     if error.request_id:
         detail += f" (request {error.request_id})"
-    return _failed(detail, retry=kind != _DETERMINISTIC_ERROR)
+    return _failed(detail, retry=kind != _DETERMINISTIC_ERROR, too_long=_too_long(kind, message))
 
 
 def batch_outcomes(
