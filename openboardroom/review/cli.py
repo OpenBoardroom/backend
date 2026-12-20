@@ -105,6 +105,9 @@ _DECISIONS: dict[str, Action] = {
     ),
     "clear": lambda c, a, r: _recorded(store.clear(c, a.accession, r, a.reason)),
     "requeue": lambda c, a, r: _recorded(store.requeue(c, a.accession, r, a.reason)),
+    "set-aside": lambda c, a, r: _recorded(
+        store.set_aside(c, a.accession, r, a.meeting_date, a.reason)
+    ),
     "apply-change": lambda c, a, r: _recorded(store.apply_change(c, a.change_id, r, a.reason)),
     "reject-change": lambda c, a, r: _recorded(store.reject_change(c, a.change_id, r, a.reason)),
     "resolve-report": lambda c, a, r: _resolve_one(c, a, r),
@@ -166,8 +169,13 @@ def register(subparsers: SubParsers) -> None:
         sub.add_argument("value", help='"" for none; ";" between co-filers')
     clear = add("clear", "Move a filing out of review to checked.", _DECISIONS["clear"])
     requeue = add("requeue", "Send a filing back to extraction.", _DECISIONS["requeue"])
-    for sub in (clear, requeue):
+    set_aside = add(
+        "set-aside", "Set aside a proxy with no facts whose meeting no index covers.",
+        _DECISIONS["set-aside"],
+    )  # fmt: skip
+    for sub in (clear, requeue, set_aside):
         sub.add_argument("accession")
+    set_aside.add_argument("--meeting-date", required=True, help="YYYY-MM-DD, as you read it")
     serve_cmd = commands.add_parser(
         "serve", help="Review in a browser on this machine (http://127.0.0.1:PORT/)."
     )
@@ -193,5 +201,15 @@ def register(subparsers: SubParsers) -> None:
     for sub in (resolve_one, resolve_all):
         sub.add_argument("--status", required=True, choices=store.RESOLVE_STATUSES)
         sub.add_argument("--note")
-    for sub in (edit, reject, fix, fix_meeting, clear, requeue, apply_change, reject_change):
+    for sub in (
+        edit,
+        reject,
+        fix,
+        fix_meeting,
+        clear,
+        requeue,
+        set_aside,
+        apply_change,
+        reject_change,
+    ):
         sub.add_argument("--reason", required=True)

@@ -69,6 +69,8 @@ def test_cli_queue_lists_oldest_first(
          ("0000000001-26-000001", "quinn", "r")),
         (["requeue", "0000000001-26-000001", "--reason", "r"], "requeue",
          ("0000000001-26-000001", "quinn", "r")),
+        (["set-aside", "0000000001-26-000001", "--meeting-date", "2026-11-02", "--reason", "r"],
+         "set_aside", ("0000000001-26-000001", "quinn", "2026-11-02", "r")),
         (["apply-change", "5", "--reason", "r"], "apply_change", (5, "quinn", "r")),
         (["reject-change", "5", "--reason", "r"], "reject_change", (5, "quinn", "r")),
     ],

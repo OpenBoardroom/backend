@@ -624,10 +624,13 @@ def batch(status: str) -> httpx2.Response:
 
 
 def result_line(
-    accession: str, message: dict[str, Any] | None, error_type: str = "api_error"
+    accession: str,
+    message: dict[str, Any] | None,
+    error_type: str = "api_error",
+    error_message: str = "Fixture error.",
 ) -> dict[str, Any]:
     if message is None:
-        error = {"type": "error", "error": {"type": error_type, "message": "Fixture error."}}
+        error = {"type": "error", "error": {"type": error_type, "message": error_message}}
         return {"custom_id": accession, "result": {"type": "errored", "error": error}}
     return {"custom_id": accession, "result": {"type": "succeeded", "message": message}}
 
@@ -953,3 +956,39 @@ def test_submit_cancels_a_batch_it_cannot_record(
     assert any(BATCH_ID in note for note in raised.value.__notes__)
     monkeypatch.undo()
     assert runs(conn) == []
+
+
+# --- prompts too long to send (BR-82) ---------------------------------------
+
+TOO_LONG = "prompt is too long: 1200977 tokens > 1000000 maximum"
+TO_REVIEW = "; sent to review: too long to extract in one call"
+
+
+def test_collect_sends_a_prompt_too_long_to_review(
+    conn: psycopg.Connection, tmp_path: Path
+) -> None:
+    """Never resent: an unbilled rejection never reaches the billed-failure cap."""
+    setup(conn, tmp_path)
+    submit_all(conn, tmp_path)
+    results = jsonl_response([result_line(ACCESSION, None, "invalid_request_error", TOO_LONG)])
+
+    result, recorder = do_collect(conn, tmp_path, batch("ended"), batch("ended"), results)
+
+    assert (result.in_review, result.failed) == (1, 0)
+    assert len(recorder.requests) == 3  # no direct retry
+    detail = f"batch errored: invalid_request_error: {TOO_LONG}"
+    assert result.errors == [f"{ACCESSION}: {detail}{TO_REVIEW}"]
+    assert runs(conn)[1] == ("llm", "failed", BATCH_ID, detail)
+    assert stage(conn) == "in_review"
+    assert submit_all(conn, tmp_path).submitted == 0
+
+
+def test_direct_sends_a_prompt_too_long_to_review(conn: psycopg.Connection, tmp_path: Path) -> None:
+    setup(conn, tmp_path)
+
+    result, _ = direct(conn, tmp_path, api_error(400, "invalid_request_error", TOO_LONG))
+
+    assert (result.in_review, result.failed) == (1, 0)
+    assert TOO_LONG in result.errors[0] and result.errors[0].endswith(TO_REVIEW)
+    assert runs(conn)[1][:2] == ("llm", "failed")
+    assert stage(conn) == "in_review"

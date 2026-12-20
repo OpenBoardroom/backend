@@ -260,3 +260,17 @@ def test_session_refuses_blank_edit_before_asking_more(conn: psycopg.Connection)
     assert made == 0
     assert "an empty text can't be saved" in out.getvalue()
     assert "new text:" not in out.getvalue()  # never reached the reason and confirmation
+
+
+def test_session_sets_aside_a_filing_by_its_meeting_date(conn: psycopg.Connection) -> None:
+    """BR-82: no index membership is seeded, so the date isn't covered."""
+    seeded = seed_filing(conn, stage="in_review", item_list=[])
+    # No facts at all, as for a proxy too long to extract.
+    conn.execute("delete from meetings where proxy_filing_id = %s", (seeded.filing_id,))
+
+    made = session.run(conn, "quinn", _asker(["s", "2026-11-02", "EGM, page 1"]), io.StringIO())
+
+    assert made == 1
+    assert conn.execute(
+        "select stage from filings where id = %s", (seeded.filing_id,)
+    ).fetchone() == ("out_of_scope",)

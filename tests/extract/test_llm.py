@@ -606,3 +606,42 @@ def test_submit_batch_is_never_retried() -> None:
     with pytest.raises(anthropic.InternalServerError):
         submit_batch(client, SETTINGS, [("0001308179-24-000010", TEXT, CANDIDATES)])
     assert len(recorder.requests) == 1
+
+
+# --- prompts too long to send (BR-82) ---------------------------------------
+
+TOO_LONG = "prompt is too long: 1200977 tokens > 1000000 maximum"
+
+
+def test_batch_outcomes_marks_a_prompt_too_long() -> None:
+    """The API's own size check, so the filing goes to a person instead of being resent."""
+    line = _errored(IDS[0], "invalid_request_error", TOO_LONG)
+
+    result = batch_outcomes(mock_client(_ended([line])), BATCH_ID, IDS[:1])[IDS[0]]
+
+    assert result.retry is False
+    assert result.outcome.too_long is True
+    assert result.outcome.detail is not None and TOO_LONG in result.outcome.detail
+
+
+def test_batch_outcomes_leaves_other_invalid_requests_unmarked() -> None:
+    line = _errored(IDS[0], "invalid_request_error", "output_config.format: too many unions")
+
+    result = batch_outcomes(mock_client(_ended([line])), BATCH_ID, IDS[:1])[IDS[0]]
+
+    assert result.outcome.too_long is False
+
+
+def test_run_direct_marks_a_prompt_too_long_and_keeps_its_message() -> None:
+    outcome, _ = _direct(api_error(400, "invalid_request_error", TOO_LONG))
+
+    assert outcome.status == "failed"
+    assert outcome.too_long is True
+    assert outcome.detail is not None and TOO_LONG in outcome.detail
+    assert REQUEST_ID in outcome.detail
+
+
+def test_run_direct_leaves_other_errors_unmarked() -> None:
+    outcome, _ = _direct(api_error(500, "api_error", TOO_LONG))
+
+    assert outcome.too_long is False

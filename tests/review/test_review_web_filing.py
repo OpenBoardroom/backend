@@ -107,6 +107,8 @@ def test_decide_page_lists_every_items_facts_even_when_all_texts_approved(
     assert f'action="/filing/{ACC}/fix-meeting"' in page
     assert f'action="/filing/{ACC}/clear"' in page
     assert f'action="/filing/{ACC}/requeue"' in page
+    assert f'action="/filing/{ACC}/set-aside"' in page
+    assert "name=meeting_date" in page
     assert "Keep in review" in page
 
 
@@ -170,3 +172,21 @@ def test_an_8k_in_review_opens_on_its_decide_page_with_the_results_read(
     assert "Results read from the 8-K (meeting 2026-02-24):" in page
     assert "consistency: item 1: x" in page
     assert f'action="/filing/{RESULTS}/clear"' in page
+
+
+def test_set_aside_records_the_meeting_date(conn: psycopg.Connection) -> None:
+    """BR-82: no index membership is seeded, so the date isn't covered."""
+    seeded = seed_filing(conn, ACC, stage="in_review", item_list=[])
+    # No facts at all, as for a proxy too long to extract.
+    conn.execute("delete from meetings where proxy_filing_id = %s", (seeded.filing_id,))
+
+    response = post(
+        conn,
+        f"/filing/{ACC}/set-aside",
+        {"at": f"/filing/{ACC}/decide", "meeting_date": "2026-11-02", "reason": "EGM"},
+    )
+
+    assert error_of(response) is None
+    assert _stage(conn, ACC) == "out_of_scope"
+    row = conn.execute("select decision, reason, after from reviews").fetchone()
+    assert row == ("set_aside", "EGM", {"meeting_date": "2026-11-02"})

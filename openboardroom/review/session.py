@@ -9,7 +9,7 @@ from openboardroom.review import render, store, walk
 from openboardroom.review.store import ItemView, ReviewError
 
 ITEM_PROMPT = "[a]pprove item, approve [t]ext ID, [e]dit ID, [r]eject ID, [s]kip, [q]uit > "
-FILING_PROMPT = "[c]lear, [r]equeue, [k]eep in review, [q]uit > "
+FILING_PROMPT = "[c]lear, [r]equeue, [s]et aside, [k]eep in review, [q]uit > "
 CHANGE_PROMPT = "[y] apply, [n] reject, [s]kip, [q]uit > "
 
 
@@ -147,7 +147,10 @@ def _decide_change(
 def _decide_filing(
     conn: psycopg.Connection, reviewer: str, ask: Callable[[str], str], out: TextIO, accession: str
 ) -> int:
-    """Offer clear, requeue, or keep for a filing in review. Fact fixes use `obr review fix`."""
+    """Offer clear, requeue, set aside, or keep for a filing in review.
+
+    Fact fixes use `obr review fix`.
+    """
     while True:
         choice = _ask(ask, FILING_PROMPT)
         try:
@@ -160,6 +163,10 @@ def _decide_filing(
                 return 1
             if choice == "r":
                 store.requeue(conn, accession, reviewer, _ask(ask, "reason > "))
+                return 1
+            if choice == "s":
+                day = _ask(ask, "meeting date (YYYY-MM-DD) > ")
+                store.set_aside(conn, accession, reviewer, day, _ask(ask, "reason > "))
                 return 1
             out.write(f"unknown choice {choice!r}\n")
         except ReviewError as error:
