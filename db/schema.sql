@@ -1200,7 +1200,7 @@ CREATE TABLE public.reviews (
     after jsonb,
     decided_at timestamp with time zone DEFAULT now() NOT NULL,
     ballot_item_id bigint,
-    CONSTRAINT reviews_decision_check CHECK ((decision = ANY (ARRAY['approve'::text, 'edit'::text, 'reject'::text, 'fix'::text, 'clear'::text, 'requeue'::text, 'apply_change'::text, 'reject_change'::text])))
+    CONSTRAINT reviews_decision_check CHECK ((decision = ANY (ARRAY['approve'::text, 'edit'::text, 'reject'::text, 'fix'::text, 'clear'::text, 'requeue'::text, 'apply_change'::text, 'reject_change'::text, 'set_aside'::text])))
 );
 
 
@@ -2100,4 +2100,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261201000001'),
     ('20261204000001'),
     ('20261204000002'),
-    ('20261211000001');
+    ('20261211000001'),
+    ('20261219000001');

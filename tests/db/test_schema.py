@@ -231,6 +231,15 @@ def test_review_decision_accepts_change_decisions(conn: psycopg.Connection) -> N
         )
 
 
+def test_review_decision_accepts_set_aside(conn: psycopg.Connection) -> None:
+    """BR-82: a reviewer sets aside a filing whose meeting no index covers."""
+    filing_id, _ = _review_ids(conn)
+    conn.execute(
+        "insert into reviews (filing_id, decision, reviewer) values (%s, 'set_aside', 'q')",
+        (filing_id,),
+    )
+
+
 def _vote_result(conn: psycopg.Connection, **columns: object) -> None:
     filing_id, item_id = _review_ids(conn)
     names = ["ballot_item_id", "source_filing_id", *columns]

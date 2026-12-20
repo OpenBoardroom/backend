@@ -383,13 +383,16 @@ def change_actions(change: store.ChangeView, frame: Frame) -> str:
 
 
 def filing_actions(view: store.FilingView, frame: Frame, keep_href: str) -> str:
-    """Clear or requeue a filing in review, or keep it in review."""
+    """Clear, requeue or set aside a filing in review, or keep it in review."""
     # `form` escapes the action, so the accession goes in raw.
     base = f"/filing/{view.accession}"
     reason = '<input type=text name=reason required aria-label="Reason" placeholder="Why?">'
+    # For a proxy with no facts whose meeting, read by hand, no index covers (BR-82).
+    meeting_date = '<input type=date name=meeting_date required aria-label="Meeting date">'
     return (
         f'<div class="actions"><h2>Decide</h2>{form(f"{base}/clear", frame, reason, "Clear")}'
         f"{form(f'{base}/requeue', frame, reason, 'Requeue')}"
+        f"{form(f'{base}/set-aside', frame, meeting_date + reason, 'Set aside')}"
         f'<a href="{esc(keep_href)}" data-key=skip>Keep in review</a></div>'
     )
 

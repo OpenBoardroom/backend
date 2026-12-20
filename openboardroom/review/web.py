@@ -368,6 +368,9 @@ _ACTIONS: list[tuple[re.Pattern[str], Action]] = [
      lambda c, a, m, f: store.clear(c, m[1], a.reviewer, _field(f, "reason"))),
     (re.compile(r"/filing/([0-9A-Za-z-]+)/requeue"),
      lambda c, a, m, f: store.requeue(c, m[1], a.reviewer, _field(f, "reason"))),
+    (re.compile(r"/filing/([0-9A-Za-z-]+)/set-aside"),
+     lambda c, a, m, f: store.set_aside(c, m[1], a.reviewer, _field(f, "meeting_date"),
+                                        _field(f, "reason"))),
 ]  # fmt: skip
 
 

@@ -17,7 +17,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from openboardroom.extract.checks import iso_date
-from openboardroom.extract.store import set_stage
+from openboardroom.extract.store import covered_by_index, set_stage
 from openboardroom.reconcile import store as rstore
 
 ITEM_COLUMNS = (
@@ -204,7 +204,8 @@ class FilingView:
         meeting: The meeting's columns named in ``MEETING_COLUMNS``, or None.
         items: Its ballot items, in id order (the ballot's order).
         failed_checks: ``(check, detail)`` for each check the latest llm or
-            supplement run failed.
+            supplement run failed, and ``("run failed", detail)`` (or
+            ``"run refused"``) when that run itself failed or was refused.
         changes: Pending changes to the meeting's ballot, oldest first.
         results: For an 8-K, its latest reconcile run's read (meeting date and
             per-item counts and outcomes); None otherwise.
@@ -478,6 +479,13 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
             """,
             (filing["id"],),
         ).fetchall()
+        # A failed or refused run has no checks: its detail says why the filing
+        # is here, such as a proxy too long to extract (BR-82).
+        run = cursor.execute(
+            "select status, detail from extraction_runs where filing_id = %s "
+            "and kind in ('llm', 'supplement', 'reconcile') order by id desc limit 1",
+            (filing["id"],),
+        ).fetchone()
         views = [_item_view(cursor, row) for row in items]
         changes = (
             cursor.execute(
@@ -506,7 +514,12 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
         filing["source_url"],
         meeting,
         views,
-        [(row["check_name"], row["detail"] or "") for row in failed],
+        [(row["check_name"], row["detail"] or "") for row in failed]
+        + (
+            [(f"run {run['status']}", run["detail"])]
+            if run and run["status"] in ("failed", "refused") and run["detail"]
+            else []
+        ),
         [ChangeView(*row.values()) for row in changes],
         _latest_read(conn, filing["id"]),
     )
@@ -1125,6 +1138,62 @@ def requeue(conn: psycopg.Connection, accession: str, reviewer: str, reason: str
             conn.execute(statement, params)  # pyright: ignore[reportArgumentType]
         conn.execute("drop table _items, _runs")
         set_stage(conn, filing_id, "fetched")
+        return review_id
+
+
+def set_aside(
+    conn: psycopg.Connection, accession: str, reviewer: str, meeting_date: str, reason: str
+) -> int:
+    """Set aside a proxy in review whose meeting, read by hand, no index covers.
+
+    For a proxy with no extracted facts, such as one too long to extract
+    (BR-82). The date is checked by the same rule extraction uses, so a
+    filing in coverage can't be dropped by mistake.
+
+    Args:
+        conn: Database connection.
+        accession: The filing, an ``in_review`` DEF 14A with no items.
+        reviewer: Who decided.
+        meeting_date: The meeting date the reviewer read, as YYYY-MM-DD.
+        reason: What the reviewer read, such as where the date is stated.
+
+    Returns:
+        The review id.
+
+    Raises:
+        ReviewError: For an unknown filing, one not in review, one that isn't a
+            proxy or has items, a date that isn't YYYY-MM-DD, a date an index
+            membership covers, or a blank reason. Nothing changes.
+    """
+    reason = _required_text(reason, "reason")
+    try:
+        day = date.fromisoformat(meeting_date) if len(meeting_date) == 10 else None
+    except ValueError:
+        day = None
+    if day is None:
+        raise ReviewError(f"meeting date {meeting_date!r} isn't a date (YYYY-MM-DD)")
+    with conn.transaction():
+        filing_id, stage = _filing(conn, accession)
+        if stage != "in_review":
+            raise ReviewError(f"{accession} is {stage}, not in_review")
+        if _form(conn, filing_id) != "DEF 14A":
+            raise ReviewError(f"{accession} isn't a proxy; only a proxy can be set aside")
+        if _item_count(conn, filing_id):
+            raise ReviewError(
+                f"{accession} has items; fix its meeting date instead (obr review fix-meeting)"
+            )
+        row = conn.execute("select company_id from filings where id = %s", (filing_id,)).fetchone()
+        assert row is not None
+        if covered_by_index(conn, row[0], day):
+            raise ReviewError(
+                f"{accession}: a meeting on {day} is covered by an index membership; "
+                "it can't be set aside"
+            )
+        review_id = _record(
+            conn, filing_id, "set_aside", reviewer, reason=reason,
+            after={"meeting_date": day.isoformat()},
+        )  # fmt: skip
+        set_stage(conn, filing_id, "out_of_scope")
         return review_id
 
 

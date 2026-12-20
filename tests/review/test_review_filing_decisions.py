@@ -259,3 +259,106 @@ def test_fix_database_errors_become_review_errors(
         else:
             store.fix_meeting(conn, ACCESSION, field, value, "quinn", "r")
     assert _count(conn, "reviews") == 0
+
+
+# --- set aside (BR-82) --------------------------------------------------------
+
+BARE = "0000866374-26-413189"
+
+
+def _bare_filing(conn: psycopg.Connection, stage: str = "in_review") -> int:
+    """A proxy with no extracted facts, as one rejected as too long is."""
+    company = conn.execute(
+        "insert into companies (cik, ticker, name) values ('0000866374', 'FLEX', 'FLEX LTD.') "
+        "returning id"
+    ).fetchone()
+    assert company is not None
+    conn.execute(
+        "insert into company_ciks (company_id, cik, valid_from) "
+        "values (%s, '0000866374', '1900-01-01')",
+        (company[0],),
+    )
+    conn.execute(
+        "insert into index_memberships (company_id, index_name, start_date) "
+        "values (%s, 'sp500', '2027-01-01')",
+        (company[0],),
+    )
+    filing = conn.execute(
+        "insert into filings (accession, company_id, cik, form, filed_at, source_url, stage) "
+        "values (%s, %s, '0000866374', 'DEF 14A', '2026-10-05', 'https://www.sec.gov/x.htm', %s) "
+        "returning id",
+        (BARE, company[0], stage),
+    ).fetchone()
+    assert filing is not None
+    return filing[0]
+
+
+def test_set_aside_moves_an_uncovered_filing_out_of_scope(conn: psycopg.Connection) -> None:
+    filing_id = _bare_filing(conn)
+
+    review_id = store.set_aside(conn, BARE, "quinn", "2026-11-02", "EGM on the spin-off")
+
+    assert conn.execute("select stage from filings where id = %s", (filing_id,)).fetchone() == (
+        "out_of_scope",
+    )
+    assert conn.execute(
+        "select decision, reason, after from reviews where id = %s", (review_id,)
+    ).fetchone() == ("set_aside", "EGM on the spin-off", {"meeting_date": "2026-11-02"})
+
+
+def test_set_aside_refuses_a_covered_meeting_date(conn: psycopg.Connection) -> None:
+    filing_id = _bare_filing(conn)
+
+    with pytest.raises(ReviewError, match="covered"):
+        store.set_aside(conn, BARE, "quinn", "2027-05-01", "looks old")
+
+    assert conn.execute("select stage from filings where id = %s", (filing_id,)).fetchone() == (
+        "in_review",
+    )
+    assert _count(conn, "reviews") == 0
+
+
+@pytest.mark.parametrize("day", ["", "2026-13-01", "November 2", "2026-11-2x"])
+def test_set_aside_refuses_a_date_that_isnt_one(conn: psycopg.Connection, day: str) -> None:
+    _bare_filing(conn)
+
+    with pytest.raises(ReviewError, match="YYYY-MM-DD"):
+        store.set_aside(conn, BARE, "quinn", day, "reason")
+
+
+def test_set_aside_refuses_a_filing_not_in_review(conn: psycopg.Connection) -> None:
+    _bare_filing(conn, stage="fetched")
+
+    with pytest.raises(ReviewError, match="not in_review"):
+        store.set_aside(conn, BARE, "quinn", "2026-11-02", "reason")
+
+
+def test_set_aside_refuses_a_filing_with_items(conn: psycopg.Connection) -> None:
+    """Extracted facts carry their own meeting date: fix that instead."""
+    seed_filing(conn, stage="in_review")
+
+    with pytest.raises(ReviewError, match="has items"):
+        store.set_aside(conn, ACCESSION, "quinn", "2026-03-01", "reason")
+
+
+def test_set_aside_needs_a_reason(conn: psycopg.Connection) -> None:
+    _bare_filing(conn)
+
+    with pytest.raises(ReviewError, match="reason"):
+        store.set_aside(conn, BARE, "quinn", "2026-11-02", "  ")
+
+
+def test_a_filing_with_no_facts_shows_why_its_run_failed(conn: psycopg.Connection) -> None:
+    """Without checks, the run's own detail is all a reviewer has to go on."""
+    filing_id = _bare_filing(conn)
+    detail = "batch errored: invalid_request_error: prompt is too long: 1200977 tokens"
+    conn.execute(
+        "insert into extraction_runs (filing_id, kind, status, detail) "
+        "values (%s, 'llm', 'failed', %s)",
+        (filing_id, detail),
+    )
+
+    view = store.load(conn, BARE)
+
+    assert view is not None
+    assert view.failed_checks == [("run failed", detail)]
