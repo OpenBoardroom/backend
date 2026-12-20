@@ -45,6 +45,7 @@ Recorder = Callable[[Outcome], int]
 # API errors and the raw transport errors the SDK lets through.
 _API_ERRORS = (anthropic.APIError, httpx2.HTTPError)
 _NUL = "\u0000"
+_TO_REVIEW = "; sent to review: too long to extract in one call"
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ class ExtractResult:
     Attributes:
         checked: Filings advanced to `checked`: all four checks passed.
         in_review: Filings sent to `in_review`: a check failed, the model
-            refused, or the output couldn't be written.
+            refused, the output couldn't be written, or the prompt was too long.
         out_of_scope: Filings whose meeting date no index membership covers.
         failed: Filings left at `fetched` to be tried again: the call failed
             or the text file is missing. For `submit`, also filings not
@@ -167,6 +168,11 @@ def _advance(
     run_id: int,
 ) -> Result:
     """Write the facts and move the filing, inside the caller's transaction."""
+    if outcome.too_long:
+        # Sending it again would fail the same way, unbilled, so it would never
+        # reach the billed-failure cap: a person decides instead (BR-82).
+        store.set_stage(conn, filing.id, "in_review")
+        return "in_review"
     if outcome.status == "failed":
         return "failed"
     if outcome.status == "refused" or outcome.output is None:
@@ -245,6 +251,8 @@ def _apply(
                 record(replace(failed, output=_strip_nul(outcome.output), detail=detail + note))
                 store.set_stage(conn, filing.id, "in_review")
         return "in_review", detail
+    if outcome.too_long:
+        return result, f"{outcome.detail}{_TO_REVIEW}"
     return result, outcome.detail if result == "failed" else None
 
 
@@ -461,7 +469,7 @@ def collect(
     is recorded as a new llm run, whose result is final. An
     `invalid_request_error` is not retried, since it would fail the same way:
     its run is finished `failed` with the error, and the filing stays
-    `fetched`.
+    `fetched`, unless the prompt was too long, which sends it to `in_review`.
 
     Args:
         conn: Connection with write access.
