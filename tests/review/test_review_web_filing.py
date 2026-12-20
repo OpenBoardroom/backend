@@ -176,7 +176,9 @@ def test_an_8k_in_review_opens_on_its_decide_page_with_the_results_read(
 
 def test_set_aside_records_the_meeting_date(conn: psycopg.Connection) -> None:
     """BR-82: no index membership is seeded, so the date isn't covered."""
-    seed_filing(conn, ACC, stage="in_review", item_list=[])
+    seeded = seed_filing(conn, ACC, stage="in_review", item_list=[])
+    # No facts at all, as for a proxy too long to extract.
+    conn.execute("delete from meetings where proxy_filing_id = %s", (seeded.filing_id,))
 
     response = post(
         conn,

@@ -479,8 +479,9 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
             """,
             (filing["id"],),
         ).fetchall()
-        # A failed or refused run has no checks: its detail says why the filing
-        # is here, such as a proxy too long to extract (BR-82).
+        # A failed run has no checks: its detail says why the filing is here,
+        # such as a proxy too long to extract (BR-82). A refusal stored as a
+        # failed check already says so.
         run = cursor.execute(
             "select status, detail from extraction_runs where filing_id = %s "
             "and kind in ('llm', 'supplement', 'reconcile') order by id desc limit 1",
@@ -517,7 +518,7 @@ def load(conn: psycopg.Connection, accession: str) -> FilingView | None:
         [(row["check_name"], row["detail"] or "") for row in failed]
         + (
             [(f"run {run['status']}", run["detail"])]
-            if run and run["status"] in ("failed", "refused") and run["detail"]
+            if not failed and run and run["status"] in ("failed", "refused") and run["detail"]
             else []
         ),
         [ChangeView(*row.values()) for row in changes],
@@ -1166,10 +1167,7 @@ def set_aside(
             membership covers, or a blank reason. Nothing changes.
     """
     reason = _required_text(reason, "reason")
-    try:
-        day = date.fromisoformat(meeting_date) if len(meeting_date) == 10 else None
-    except ValueError:
-        day = None
+    day = iso_date(meeting_date)
     if day is None:
         raise ReviewError(f"meeting date {meeting_date!r} isn't a date (YYYY-MM-DD)")
     with conn.transaction():
@@ -1181,6 +1179,15 @@ def set_aside(
         if _item_count(conn, filing_id):
             raise ReviewError(
                 f"{accession} has items; fix its meeting date instead (obr review fix-meeting)"
+            )
+        # A meeting left in place would still be matched by reconcile and the
+        # missing-results check, which don't look at the proxy's stage.
+        if conn.execute(
+            "select 1 from meetings where proxy_filing_id = %s", (filing_id,)
+        ).fetchone():
+            raise ReviewError(
+                f"{accession} has a meeting; fix its date and requeue it, so extraction sets "
+                "it aside"
             )
         row = conn.execute("select company_id from filings where id = %s", (filing_id,)).fetchone()
         assert row is not None

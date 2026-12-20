@@ -318,7 +318,7 @@ def test_set_aside_refuses_a_covered_meeting_date(conn: psycopg.Connection) -> N
     assert _count(conn, "reviews") == 0
 
 
-@pytest.mark.parametrize("day", ["", "2026-13-01", "November 2", "2026-11-2x"])
+@pytest.mark.parametrize("day", ["", "2026-13-01", "November 2", "2026-11-2x", "2026-W45-1"])
 def test_set_aside_refuses_a_date_that_isnt_one(conn: psycopg.Connection, day: str) -> None:
     _bare_filing(conn)
 
@@ -362,3 +362,34 @@ def test_a_filing_with_no_facts_shows_why_its_run_failed(conn: psycopg.Connectio
 
     assert view is not None
     assert view.failed_checks == [("run failed", detail)]
+
+
+def test_set_aside_refuses_a_proxy_with_a_meeting_row(conn: psycopg.Connection) -> None:
+    """A meeting left behind would still be matched by reconcile and the results check."""
+    seed_filing(conn, stage="in_review", item_list=[])
+
+    with pytest.raises(ReviewError, match="has a meeting"):
+        store.set_aside(conn, ACCESSION, "quinn", "2026-03-01", "reason")
+
+
+def test_a_failed_run_with_failed_checks_isnt_listed_twice(conn: psycopg.Connection) -> None:
+    """A refusal already stored as a failed check keeps that one entry."""
+    seeded = seed_filing(conn, stage="in_review")
+    run = conn.execute(
+        "select max(id) from extraction_runs where filing_id = %s", (seeded.filing_id,)
+    ).fetchone()
+    assert run is not None
+    conn.execute(
+        "update extraction_runs set status = 'refused', detail = 'declined' where id = %s",
+        (run[0],),
+    )
+    conn.execute(
+        "insert into check_results (extraction_run_id, check_name, passed, detail) "
+        "values (%s, 'consistency', false, 'declined')",
+        (run[0],),
+    )
+
+    view = store.load(conn, ACCESSION)
+
+    assert view is not None
+    assert [name for name, _ in view.failed_checks] == ["consistency"]
