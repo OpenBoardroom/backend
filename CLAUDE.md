@@ -18,6 +18,7 @@ The OpenBoardroom data pipeline and database. It fetches SEC EDGAR proxy filings
 - `uv run ruff check` and `uv run ruff format --check`: lint and format.
 - `uv run pyright`: strict type check.
 - `dbmate`: apply or roll back migrations in `db/`.
+- `scripts/dbmate-dev.sh <command>`: dbmate against the local Compose database only (it ignores `DATABASE_URL` and `.env`). Use it for every local migration; bare `dbmate` may reach production.
 - `scripts/dump-schema.sh`: regenerate `db/schema.sql` after changing a migration (needs Docker; it runs `dbmate up`, which dumps, against a throwaway `postgres:17.12`, using that container's `pg_dump` because the host's must match the server's major version). CI fails if the committed file differs.
 
 ## Style
