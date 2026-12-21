@@ -31,7 +31,7 @@ Set these environment variables (`.env.example` lists them):
 
 ### Database
 
-The migrations grant to the `pipeline_rw`, `web_ro`, and `web_report` roles but don't create them. In production the `infrastructure` repo creates them. Locally, `compose.yaml` runs Postgres 17.12 (the version CI uses) and creates the roles the first time it starts. A local volume made before `web_report` existed lacks it: run `create role web_report login password 'web_report_local';` once as a superuser (for example, `docker compose exec postgres psql -U obr_owner openboardroom`) before `dbmate up`.
+The migrations grant to the `pipeline_rw`, `web_ro`, and `web_report` roles but don't create them. In production the `infrastructure` repo creates them. Locally, `compose.yaml` runs Postgres 17.12 (the version CI uses) and creates the roles the first time it starts. A local volume made before `web_report` existed lacks it: run `create role web_report login password 'web_report_local';` once as a superuser (for example, `docker compose exec postgres psql -U obr_owner openboardroom`) before `scripts/dbmate-dev.sh up`.
 
 **Start a local database** (Docker must be running):
 
@@ -48,13 +48,14 @@ It listens on `127.0.0.1:5432` only, with database `openboardroom`. Its password
 | `web_ro` | `web_ro_local` | the frontend, later |
 | `web_report` | `web_report_local` | the website's reader-report form: insert only |
 
-**Apply the migrations** as the owner. dbmate reads `DATABASE_URL` (not `OBR_DATABASE_URL`):
+**Apply the migrations** as the owner:
 
 ```sh
-DATABASE_URL="postgres://obr_owner:obr_owner_local@127.0.0.1:5432/openboardroom?sslmode=disable" dbmate --no-dump-schema up
+scripts/dbmate-dev.sh status   # what's applied and what's pending
+scripts/dbmate-dev.sh up
 ```
 
-`--no-dump-schema` stops dbmate from rewriting `db/schema.sql` with your local `pg_dump`; CI checks that file against its own dump, so regenerate it only with `scripts/dump-schema.sh`.
+The wrapper runs dbmate against this local database only. It passes the local `obr_owner` URL itself and reads neither `DATABASE_URL` nor `.env`. It refuses `--url`, `--env` and `--env-file`, so nothing on the command line can point it elsewhere. Bare `dbmate` takes its URL from `DATABASE_URL`, or from `.env` in the current directory, and either may name production. The wrapper also passes `--no-dump-schema`, which stops dbmate from rewriting `db/schema.sql` with your local `pg_dump`. CI checks that file against its own dump, so regenerate it only with `scripts/dump-schema.sh`.
 
 **Point `obr` at it** for the session:
 
@@ -114,7 +115,7 @@ Production Postgres 17 runs on a managed host chosen to be replaceable (ADR-0005
 
 - **The roles** (`obr_owner`, `pipeline_rw`, `web_ro`, `backup_ro`, `web_report`) are created on any host by the infrastructure repo's `db/roles.sql`. Migrations grant to them but never create them.
   - Locally, Compose's `POSTGRES_USER` creates `obr_owner`, and `db/local/roles.sql` creates the other four when the volume is first created.
-  - **A volume made before `backup_ro` existed** needs it added once, before `dbmate up`:
+  - **A volume made before `backup_ro` existed** needs it added once, before `scripts/dbmate-dev.sh up`:
 
     ```sh
     docker compose exec -T postgres psql -U obr_owner -d openboardroom -c "create role backup_ro login password 'backup_ro_local';"
