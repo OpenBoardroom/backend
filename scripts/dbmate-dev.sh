@@ -10,6 +10,16 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
+# dbmate lets a later flag win, so refuse any that would choose another database.
+for arg in "$@"; do
+    case $arg in
+        --url | --url=* | -u | -u=* | --env | --env=* | -e | -e=* | --env-file | --env-file=*)
+            echo "dbmate-dev.sh only reaches the local database; drop $arg, or run dbmate itself for another one." >&2
+            exit 2
+            ;;
+    esac
+done
+
 exec dbmate \
     --url "postgres://obr_owner:obr_owner_local@127.0.0.1:5432/openboardroom?sslmode=disable" \
     --env-file /dev/null \

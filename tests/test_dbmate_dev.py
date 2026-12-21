@@ -5,6 +5,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "dbmate-dev.sh"
 LOCAL = "postgres://obr_owner:obr_owner_local@127.0.0.1:5432/openboardroom?sslmode=disable"
@@ -30,7 +32,8 @@ def _run(
     (work / ".env").write_text(f"DATABASE_URL={PROD}\n")
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "DATABASE_URL": PROD}
     result = subprocess.run([str(SCRIPT), *args], cwd=work, env=env, capture_output=True, text=True)
-    return result, argv_file.read_text().splitlines()
+    argv = argv_file.read_text().splitlines() if argv_file.exists() else []
+    return result, argv
 
 
 def test_targets_the_local_database_whatever_the_environment_says(tmp_path: Path) -> None:
@@ -58,3 +61,24 @@ def test_passes_the_command_through_unchanged_and_last(tmp_path: Path) -> None:
 def test_exits_with_dbmates_status(tmp_path: Path) -> None:
     result, _ = _run(tmp_path, "up", exit_code=3)
     assert result.returncode == 3
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        ["--url", PROD],
+        [f"--url={PROD}"],
+        ["-u", PROD],
+        [f"-u={PROD}"],
+        ["--env", "PROD_URL"],
+        ["--env=PROD_URL"],
+        ["-e", "PROD_URL"],
+        ["--env-file", ".env"],
+        ["--env-file=.env"],
+    ],
+)
+def test_refuses_flags_that_would_pick_another_database(tmp_path: Path, flag: list[str]) -> None:
+    result, argv = _run(tmp_path, *flag, "up")
+    assert result.returncode == 2
+    assert "only reaches the local database" in result.stderr
+    assert argv == []  # dbmate never ran

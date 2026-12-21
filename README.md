@@ -55,7 +55,7 @@ scripts/dbmate-dev.sh status   # what's applied and what's pending
 scripts/dbmate-dev.sh up
 ```
 
-The wrapper runs dbmate against this local database only. It passes the local `obr_owner` URL itself and reads neither `DATABASE_URL` nor `.env`. Bare `dbmate` takes its URL from `DATABASE_URL`, or from `.env` in the current directory, and either may name production. The wrapper also passes `--no-dump-schema`, which stops dbmate from rewriting `db/schema.sql` with your local `pg_dump`. CI checks that file against its own dump, so regenerate it only with `scripts/dump-schema.sh`.
+The wrapper runs dbmate against this local database only. It passes the local `obr_owner` URL itself and reads neither `DATABASE_URL` nor `.env`. It refuses `--url`, `--env` and `--env-file`, so nothing on the command line can point it elsewhere. Bare `dbmate` takes its URL from `DATABASE_URL`, or from `.env` in the current directory, and either may name production. The wrapper also passes `--no-dump-schema`, which stops dbmate from rewriting `db/schema.sql` with your local `pg_dump`. CI checks that file against its own dump, so regenerate it only with `scripts/dump-schema.sh`.
 
 **Point `obr` at it** for the session:
 
